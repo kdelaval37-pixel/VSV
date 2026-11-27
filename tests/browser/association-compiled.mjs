@@ -63,6 +63,7 @@ async function checkVoteGeometry(page,theme){
   await page.emulateMedia({colorScheme:theme});
   const choices=page.locator('.vote-choices');
   const radios=choices.getByRole('radio');
+  await radios.last().waitFor();
   const size=locator=>locator.evaluateAll(elements=>elements.map(el=>{
     const rect=el.getBoundingClientRect();
     return [rect.width,rect.height,rect.top];
