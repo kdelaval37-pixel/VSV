@@ -27,6 +27,8 @@ Copier **uniquement** la ligne publique `age1…` dans la variable GitHub. Conse
 
 ## Lancement volontaire après autorisation
 
+Un commit de tête intitulé exactement `Inventorier VSV en lecture seule` active uniquement le travail `inventory`. Il compte les objets du projet officiel via PostgreSQL, contrôle leurs métadonnées et lit les réglages accessibles des API Supabase et Cloudflare. Le résumé contient des agrégats et des champs de configuration sélectionnés. Il exclut les noms de fichiers, les valeurs des secrets et les données des comptes. Ce contrôle ne télécharge aucun objet et n’atteste ni l’accès individuel aux fichiers ni la récupération de la configuration.
+
 GitHub exige le fichier sur la branche par défaut pour **Run workflow**. GitHub a déjà enregistré le workflow via un push sur la branche de livraison et ignoré ce premier push de préparation. Le lancement explicite utilise un commit vide avec le message exact ci-dessous, ce qui conserve l’arbre Git du candidat :
 
 ```sh
