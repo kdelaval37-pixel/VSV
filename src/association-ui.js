@@ -93,7 +93,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     const canVote=item.opened_at&&!item.closed&&item.eligibleToVote;
     const individual=item.opened_at&&!item.closed?`<section class="association-card"><h3>Vote individuel</h3>
       ${canVote?form('vote',
-        `<fieldset><legend>Votre choix</legend>${Object.entries(voteLabels).map(([key,label])=>
+        `<fieldset class="vote-choices"><legend>Votre choix</legend>${Object.entries(voteLabels).map(([key,label])=>
           `<label><input type="radio" required name="choice" value="${key}" ${item.myVote?.choice===key?'checked':''}> ${label}</label>`).join('')}</fieldset>`+
         (item.kind==='project'?area('reason','Justification (obligatoire en cas de vote contre)',item.myVote?.reason):''),
         item.myVote?'Modifier mon vote':'Enregistrer mon vote'):`<p>${escape(voteRestriction(item,state))}</p>`}</section>`:'';

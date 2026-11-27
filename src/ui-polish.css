@@ -115,6 +115,37 @@
   #shared-toolbar { display: flex; flex: 1; gap: .35rem .65rem; padding: 0; border: 0; background: transparent; }
   #shared-status { flex: 0 1 auto; min-width: 0; margin-right: 0; }
   .shared-page-tools { margin-block-end: .75rem; }
-  .association-form fieldset { display: flex; flex-wrap: wrap; gap: .6rem 1.2rem; }
-  .association-form fieldset label { display: inline-flex; align-items: center; }
+  .vote-choices {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .5rem;
+    min-inline-size: 0;
+  }
+  .association-form .vote-choices label {
+    display: flex;
+    align-items: center;
+    gap: .55rem;
+    min-block-size: 44px;
+    padding-inline: .5rem;
+    cursor: pointer;
+  }
+  .vote-choices input[type="radio"] {
+    appearance: auto;
+    box-sizing: border-box;
+    flex: 0 0 1.125rem;
+    inline-size: 1.125rem;
+    block-size: 1.125rem;
+    min-block-size: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+  .vote-choices input[type="radio"]:focus {
+    outline: none;
+    box-shadow: none;
+  }
+  .vote-choices input[type="radio"]:focus-visible {
+    outline: 2px solid var(--primary-ink);
+    outline-offset: 3px;
+  }
 }

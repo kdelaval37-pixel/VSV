@@ -59,6 +59,35 @@ async function portal(page){
   await navigate(page,'propositions');
   await page.getByRole('heading',{name:'Propositions',exact:true}).waitFor();
 }
+async function checkVoteGeometry(page,theme){
+  await page.emulateMedia({colorScheme:theme});
+  const choices=page.locator('.vote-choices');
+  const radios=choices.getByRole('radio');
+  const size=locator=>locator.evaluateAll(elements=>elements.map(el=>{
+    const rect=el.getBoundingClientRect();
+    return [rect.width,rect.height,rect.top];
+  }));
+  const before=await size(radios);
+  const labels=await size(choices.locator('label'));
+  assert.equal(before.length,2);
+  assert.deepEqual(before[0],before[1]);
+  assert.deepEqual(labels[0],labels[1]);
+  assert.ok(labels[0][1]>=44);
+  await choices.locator('label').first().click();
+  assert.ok(await radios.first().isChecked());
+  assert.equal(await radios.first().evaluate(el=>getComputedStyle(el).boxShadow),'none');
+  assert.deepEqual(await size(radios),before);
+  await page.keyboard.press('Tab');
+  await radios.first().focus();
+  assert.ok(await radios.first().evaluate(el=>el.matches(':focus-visible')&&getComputedStyle(el).outlineStyle!=='none'));
+  await page.keyboard.press('Space');
+  assert.deepEqual(await size(radios),before);
+  await page.keyboard.press('ArrowRight');
+  assert.ok(await radios.last().isChecked());
+  assert.deepEqual(await size(radios),before);
+  assert.deepEqual(await size(choices.locator('label')),labels);
+}
+
 const recorded=async(actor,title)=>(await rpc(actor,{op:'list'})).items.find(i=>i.content.title===title);
 try{
   await mkdir(captures,{recursive:true});
@@ -102,6 +131,7 @@ try{
   await navigate(board,'suivi-ca');
   await board.getByRole('button',{name:title,exact:true}).click();
   await board.getByText('Proposé par : Fictif assoc-a',{exact:true}).first().waitFor();
+  await checkVoteGeometry(board,'light');
   await board.getByRole('radio',{name:'Pour',exact:true}).check();
   await board.getByRole('button',{name:'Enregistrer mon vote'}).click();
   await board.getByText('Votre vote · Pour',{exact:true}).waitFor();
@@ -167,6 +197,7 @@ try{
   await member.getByLabel('Liens (un par ligne)').fill('https://example.invalid/video');
   await member.getByRole('button',{name:'Enregistrer le brouillon'}).click();
   await member.getByRole('button',{name:'Ouvrir le vote',exact:true}).click();
+  await checkVoteGeometry(member,'dark');
   await member.getByRole('radio',{name:'Pour',exact:true}).check();
   await member.getByRole('button',{name:'Enregistrer mon vote'}).click();
   await member.getByText('Votre vote · Pour',{exact:true}).waitFor();
