@@ -35,11 +35,21 @@ COMMIT;`;
 function inventoryStorage(databaseUrl) {
   try {
     checkProductionDatabase(databaseUrl);
+    const database = new URL(databaseUrl);
     const result = spawnSync('psql', ['-XqAt', '-w', '-v', 'ON_ERROR_STOP=1'], {
       input: storageQuery,
       encoding: 'utf8',
       timeout: 60_000,
-      env: { PATH: process.env.PATH, PGDATABASE: databaseUrl, PGSSLMODE: 'require', PGCONNECT_TIMEOUT: '10' },
+      env: {
+        PATH: process.env.PATH,
+        PGDATABASE: 'postgres',
+        PGHOST: database.hostname,
+        PGPORT: database.port,
+        PGUSER: database.username,
+        PGPASSWORD: decodeURIComponent(database.password),
+        PGSSLMODE: 'require',
+        PGCONNECT_TIMEOUT: '10',
+      },
     });
     if (result.status !== 0) return { status: 'Lecture SQL impossible' };
     return { status: 'Vérifié', ...JSON.parse(result.stdout) };
