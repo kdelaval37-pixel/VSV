@@ -6,6 +6,7 @@ from email.parser import BytesParser
 import json
 import os
 import re
+import sys
 import time
 from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -27,9 +28,10 @@ def require(condition):
         raise ValueError("Contrôle de configuration refusé")
 
 
-def request_json(opener, url, headers, payload=None):
+def request_json(opener, url, headers, payload=None, method=None):
     body = json.dumps(payload).encode() if payload is not None else None
-    with contextlib.closing(opener.open(Request(url, headers=headers, data=body), timeout=20)) as response:
+    with contextlib.closing(opener.open(Request(url, headers=headers, data=body, method=method),
+                                        timeout=20)) as response:
         data = response.read(8 * 1024 * 1024 + 1)
         require(len(data) <= 8 * 1024 * 1024)
         return json.loads(data)
@@ -120,7 +122,7 @@ def cloudflare_settings(value):
         **pick(project, "name subdomain domains production_branch"),
         "build": pick(project.get("build_config") or {}, "build_command destination_dir root_dir build_caching"),
         "source": None if source is None else {"type": source["type"], **pick(source_config,
-            "owner repo_name production_branch production_deployments_enabled preview_deployment_setting "
+            "owner repo_name production_branch deployments_enabled production_deployments_enabled preview_deployment_setting "
             "preview_branch_includes preview_branch_excludes pr_comments_enabled")},
         "deployment": pick(deployment, "id url environment created_on"),
         "deployments": {target: {
@@ -195,6 +197,28 @@ def collect_configuration(env, preflight=False, opener=None):
             "edge": edge, "cloudflare": pages, "secretRecovery": recovery_references(auth)}, outcomes
 
 
+def prepare_pages(env, opener):
+    account = env["CLOUDFLARE_ACCOUNT_ID"]
+    token = env["VSV_PRODUCTION_CLOUDFLARE_API_TOKEN"]
+    require(bool(re.fullmatch(r"[a-f0-9]{32}", account, re.I)) and bool(token))
+    url = f"https://api.cloudflare.com/client/v4/accounts/{account}/pages/projects/vsv"
+    headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+    before = cloudflare_settings(request_json(opener, url, headers))
+    source = before["source"]
+    if source is None or source["production_deployments_enabled"] is False:
+        return
+    config = {key: value for key, value in source.items() if key not in ("type", "deployments_enabled")}
+    config["production_deployments_enabled"] = False
+    result = request_json(opener, url, headers, {"source": {"type": "github", "config": config}}, method="PATCH")
+    require(result.get("success") is True)
+    after = cloudflare_settings(request_json(opener, url, headers))
+    require(after["source"]["production_deployments_enabled"] is False)
+    require(after["deployment"]["id"] == before["deployment"]["id"]
+            and after["build"] == before["build"] and after.get("domains") == before.get("domains"))
+    require(all(after["source"].get(key) == value for key, value in source.items()
+                if key not in ("production_deployments_enabled", "deployments_enabled")))
+
+
 class StorageSession:
     """Obtain short-lived Storage credentials from a dedicated Auth identity."""
     def __init__(self, env, opener):
@@ -219,6 +243,20 @@ class StorageSession:
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["prepare-pages"]:
+        try:
+            prepare_pages(os.environ, build_opener(NoRedirect()))
+        except HTTPError as error:
+            error.close()
+            print(f"Réglage Cloudflare : HTTP {int(error.code)}. Contrôler vsv avant toute fusion.")
+            raise SystemExit(1) from None
+        except Exception:
+            print("Réglage Pages refusé ou non vérifiable. Contrôler la configuration de vsv avant toute fusion.")
+            raise SystemExit(1) from None
+        print("Déclenchement automatique de production désactivé pour vsv. Déploiement canonique intact.")
+        raise SystemExit(0)
+    if sys.argv[1:]:
+        raise SystemExit(2)
     configuration, statuses = collect_configuration(os.environ, preflight=True)
     for name, status in statuses.items():
         print(f"{name} : {status}")

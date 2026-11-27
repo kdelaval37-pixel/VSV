@@ -7,7 +7,7 @@ from urllib.error import HTTPError
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from production_backup_configuration import (MANAGEMENT, SUPABASE, StorageSession, collect_configuration,
-                                             read_edge_source)
+                                             prepare_pages, read_edge_source)
 
 
 class Response(io.BytesIO):
@@ -113,6 +113,27 @@ class ConfigurationTests(unittest.TestCase):
         data, content_type = read_edge_source(EdgeAPI(), "fixture")
         self.assertIn(b"export {};", data)
         self.assertEqual(content_type, "multipart/form-data; boundary=vsv")
+
+    def test_pages_preparation_changes_only_the_production_trigger(self):
+        class PagesAPI(FakeAPI):
+            def open(self, request, timeout):
+                if request.get_method() == "PATCH":
+                    patch = json.loads(request.data)
+                    self.test.assertEqual(set(patch), {"source"})
+                    self.test.assertEqual(patch["source"]["config"]["preview_deployment_setting"], "custom")
+                    self.test.assertFalse(patch["source"]["config"]["production_deployments_enabled"])
+                    self.payloads["/pages/projects/vsv"]["result"]["source"] = patch["source"]
+                return super().open(request, timeout)
+
+        api = PagesAPI()
+        api.test = self
+        api.payloads["/pages/projects/vsv"]["result"]["source"] = {"type": "github", "config": {
+            "owner": "kdelaval37-pixel", "repo_name": "VSV", "production_branch": "main",
+            "production_deployments_enabled": True, "preview_deployment_setting": "custom"}}
+        env = {**ENV, "VSV_PRODUCTION_CLOUDFLARE_API_TOKEN": "fixture-write"}
+        prepare_pages(env, api)
+        prepare_pages(env, api)
+        self.assertEqual([request.get_method() for request in api.calls], ["GET", "PATCH", "GET", "GET"])
 
 
 if __name__ == "__main__":
