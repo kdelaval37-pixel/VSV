@@ -20,6 +20,8 @@ La branche de livraison `release/vsv-association-production` réunit le commit T
 
 ## Sauvegarde, reprise isolée et attestation
 
+La [sauvegarde privée avec vérification isolée](SAUVEGARDE-PRODUCTION.md) peut être lancée volontairement depuis la branche de livraison avant toute fusion.
+
 Planifier une courte fenêtre et laisser terminer les formulaires, paiements et paniers ouverts. Vérifier avec l’exploitant que les écritures sont maîtrisées pendant la prise de sauvegarde et le passage SQL/API. L’application ne force aucun rechargement et le workflow ne suspend aucun compte.
 
 - Conserver une sauvegarde récupérable de la base du **projet officiel**, données applicatives et comptes Auth compris. Utiliser un point géré Supabase avec contrôle de restauration, ou un export logique administrateur qui couvre explicitement les schémas applicatifs et Auth. Préserver les identifiants, les versions et relations. Un export borné à `public` n’est qu’un complément.

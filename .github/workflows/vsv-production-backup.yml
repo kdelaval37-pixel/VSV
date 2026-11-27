@@ -1,0 +1,55 @@
+name: Sauvegarder et vérifier VSV officiel
+on:
+  push:
+    branches: [release/vsv-association-production]
+permissions:
+  contents: read
+concurrency:
+  group: deploy-vsv-production
+  cancel-in-progress: false
+jobs:
+  backup:
+    if: github.repository == 'kdelaval37-pixel/VSV' && github.ref == 'refs/heads/release/vsv-association-production' && github.event.head_commit.message == 'Lancer la sauvegarde privée VSV'
+    environment: VSV-PRODUCTION
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - name: Préparer les outils de sauvegarde et de récupération
+        shell: bash
+        run: |
+          curl -fsS --max-time 30 https://www.postgresql.org/media/keys/ACCC4CF8.asc > "$RUNNER_TEMP/postgresql.asc"
+          fingerprint=$(gpg --show-keys --with-colons "$RUNNER_TEMP/postgresql.asc" | awk -F: '$1=="fpr" && !seen++ {print $10}')
+          test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          sudo install -m 0644 "$RUNNER_TEMP/postgresql.asc" /usr/share/keyrings/vsv-postgresql.asc
+          echo 'deb [signed-by=/usr/share/keyrings/vsv-postgresql.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' |
+            sudo tee /etc/apt/sources.list.d/vsv-postgresql.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17 python3-psycopg2 python3-boto3
+          docker pull postgres:17-alpine
+      - uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4.3.1
+        with:
+          role-to-assume: ${{ vars.VSV_BACKUP_AWS_ROLE_ARN }}
+          aws-region: ${{ vars.VSV_BACKUP_AWS_REGION }}
+          role-duration-seconds: 7200
+      - name: Sauvegarder, relire le coffre et vérifier la récupération isolée
+        shell: bash
+        env:
+          VSV_PRODUCTION_DATABASE_URL: ${{ secrets.VSV_PRODUCTION_DATABASE_URL }}
+          VSV_BACKUP_STORAGE_SESSION_TOKEN: ${{ secrets.VSV_BACKUP_STORAGE_SESSION_TOKEN }}
+          VSV_BACKUP_STORAGE_ANON_KEY: ${{ vars.VSV_BACKUP_STORAGE_ANON_KEY }}
+          VSV_BACKUP_STORAGE_REGION: ${{ vars.VSV_BACKUP_STORAGE_REGION }}
+          VSV_BACKUP_BUCKET: ${{ vars.VSV_BACKUP_BUCKET }}
+          VSV_BACKUP_AWS_ACCOUNT_ID: ${{ vars.VSV_BACKUP_AWS_ACCOUNT_ID }}
+          VSV_BACKUP_KMS_KEY_ARN: ${{ vars.VSV_BACKUP_KMS_KEY_ARN }}
+          VSV_BACKUP_CONFIG_KEY: ${{ vars.VSV_BACKUP_CONFIG_KEY }}
+          VSV_BACKUP_CONFIG_SHA256: ${{ vars.VSV_BACKUP_CONFIG_SHA256 }}
+        run: |
+          node --input-type=module -e "import {checkProductionDatabase} from './scripts/production-release.mjs'; checkProductionDatabase(process.env.VSV_PRODUCTION_DATABASE_URL);"
+          umask 077
+          /usr/bin/python3 scripts/backup-production.py
