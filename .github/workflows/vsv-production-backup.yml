@@ -8,6 +8,22 @@ concurrency:
   group: ${{ github.event.head_commit.message == 'Inventorier VSV en lecture seule' && 'inventory-vsv-production' || 'deploy-vsv-production' }}
   cancel-in-progress: false
 jobs:
+  qualification-key:
+    if: github.repository == 'kdelaval37-pixel/VSV' && github.ref == 'refs/heads/release/vsv-association-production' && github.event.head_commit.message == 'Vérifier la qualification de la clé VSV'
+    environment: VSV-PRODUCTION
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          persist-credentials: false
+      - name: Vérifier les deux variables de la clé sans afficher leur valeur
+        env:
+          VSV_BACKUP_AGE_RECIPIENT: ${{ vars.VSV_BACKUP_AGE_RECIPIENT }}
+          VSV_BACKUP_AGE_VERIFIED_RECIPIENT: ${{ vars.VSV_BACKUP_AGE_VERIFIED_RECIPIENT }}
+        run: |
+          node --input-type=module -e "import {checkRecoveryRecipient} from './scripts/production-release.mjs'; checkRecoveryRecipient(process.env.VSV_BACKUP_AGE_RECIPIENT, process.env.VSV_BACKUP_AGE_VERIFIED_RECIPIENT);"
+          echo 'Clé de récupération qualifiée reconnue par la garde de publication.'
   storage-access:
     if: github.repository == 'kdelaval37-pixel/VSV' && github.ref == 'refs/heads/release/vsv-association-production' && github.event.head_commit.message == 'Préparer la lecture Storage de VSV'
     environment: VSV-PRODUCTION
