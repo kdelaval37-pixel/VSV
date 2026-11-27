@@ -109,3 +109,12 @@
   [data-batch] fieldset { display: grid; gap: .35rem; max-block-size: 14rem; overflow: auto; }
   [data-batch] fieldset label[hidden] { display: none; }
 }
+
+@media screen {
+  .menu-bar { gap: .65rem; height: auto; min-height: 54px; flex-wrap: wrap; }
+  #shared-toolbar { display: flex; flex: 1; gap: .35rem .65rem; padding: 0; border: 0; background: transparent; }
+  #shared-status { flex: 0 1 auto; min-width: 0; margin-right: 0; }
+  .shared-page-tools { margin-block-end: .75rem; }
+  .association-form fieldset { display: flex; flex-wrap: wrap; gap: .6rem 1.2rem; }
+  .association-form fieldset label { display: inline-flex; align-items: center; }
+}

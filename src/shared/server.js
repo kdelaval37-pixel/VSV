@@ -45,8 +45,10 @@ export function createApi({db,auth,storage,connectors,publicInvites,origins=[all
    input.template={...project(),id:input.item,updatedAt:''};
   }
   try{
-   const result=await db.association(user.id,input);
-   if(db.associationActions&&['profile','list'].includes(input.op))result.actions=await db.associationActions(user.id);
+   const notificationsOnly=input.op==='notifications';
+   const result=await db.association(user.id,notificationsOnly?{op:'list'}:input);
+   if(db.associationActions&&(notificationsOnly||['profile','list'].includes(input.op)))result.actions=await db.associationActions(user.id);
+   if(notificationsOnly)return answer(200,{actions:result.actions||[],notifications:result.notifications||[],board:result.board,admin:result.admin});
    return answer(200,result);
   }catch(error){
    if(error.code==='42501'&&error.message!=='Accès VSV refusé')error.forbidden=true;

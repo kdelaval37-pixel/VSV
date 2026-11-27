@@ -56,8 +56,8 @@ async function login(email,width=1366){
 }
 
 async function portal(page){
-  await navigate(page,'vie-associative');
-  await page.getByRole('button',{name:'Mes propositions',exact:true}).waitFor();
+  await navigate(page,'propositions');
+  await page.getByRole('heading',{name:'Propositions',exact:true}).waitFor();
 }
 const recorded=async(actor,title)=>(await rpc(actor,{op:'list'})).items.find(i=>i.content.title===title);
 try{
@@ -68,7 +68,10 @@ try{
   await navigate(member,'pvs');
   assert.equal(await member.locator('#new-pv').isVisible(),false);
   await portal(member);
-  assert.equal(await member.locator('[data-panel=manage]').count(),0);
+  assert.equal(await member.locator('[data-nav=fonctions]').isVisible(),false);
+  await navigate(member,'commissions');
+  await member.getByRole('heading',{name:'Commissions et groupes',exact:true}).first().waitFor();
+  await portal(member);
   await member.getByRole('button',{name:'Proposer un projet',exact:true}).click();
   const title='Balade associative fictive';
   await member.getByLabel('Nom du projet').fill(title);
@@ -96,8 +99,10 @@ try{
   await navigate(board,'convocations');
   assert.equal(await board.locator('#notice-new').isVisible(),true);
   await portal(board);
-  await board.getByRole('button',{name:'À traiter par le CA',exact:true}).click();
+  await navigate(board,'suivi-ca');
   await board.getByRole('button',{name:title,exact:true}).click();
+  await board.getByText('Proposé par : Fictif assoc-a',{exact:true}).first().waitFor();
+  await board.getByRole('radio',{name:'Pour',exact:true}).check();
   await board.getByRole('button',{name:'Enregistrer mon vote'}).click();
   await board.getByText('Votre vote · Pour',{exact:true}).waitFor();
   assert.equal((await recorded(B,title)).myVote.choice,'for');
@@ -105,8 +110,10 @@ try{
 
   const technical=await login('admin@example.invalid');
   await portal(technical);
-  await technical.getByRole('button',{name:'À traiter par le CA',exact:true}).click();
+  await navigate(technical,'suivi-ca');
+  await technical.getByRole('button',{name:'Mandat ajouté après ouverture',exact:true}).waitFor();
   await technical.getByRole('button',{name:title,exact:true}).click();
+  await technical.getByText('Ce vote est réservé aux membres du CA en exercice.').waitFor();
   assert.equal(await technical.getByRole('button',{name:'Enregistrer mon vote'}).count(),0);
   await technical.getByText('Diagnostic technique des bulletins',{exact:true}).click();
   await technical.getByLabel('Motif de consultation').fill('Diagnostic navigateur fictif');
@@ -117,13 +124,20 @@ try{
 
   const dual=await login('dual@example.invalid',768);
   await portal(dual);
-  await dual.getByRole('button',{name:'À traiter par le CA',exact:true}).click();
+  await navigate(dual,'suivi-ca');
   await dual.getByRole('button',{name:title,exact:true}).click();
-  await dual.getByLabel('Votre choix').selectOption('against');
+  await dual.getByRole('radio',{name:'Contre',exact:true}).check();
+  assert.equal(await dual.getByLabel(/Justification/).getAttribute('required'),'');
   await dual.getByLabel(/Justification/).fill('Besoin à confirmer');
   await dual.getByRole('button',{name:'Enregistrer mon vote'}).click();
   await dual.getByText('Votre vote · Contre · Besoin à confirmer',{exact:true}).waitFor();
+  await dual.getByText('Vote enregistré sur le serveur.',{exact:true}).waitFor();
   assert.equal((await recorded(OUT,title)).myVote.choice,'against');
+  await dual.getByLabel(/Justification/).fill('Besoin confirmé après examen');
+  await dual.getByRole('button',{name:'Modifier mon vote'}).click();
+  await dual.getByText('Votre vote · Contre · Besoin confirmé après examen',{exact:true}).waitFor();
+  assert.equal((await recorded(OUT,title)).tally.voters,2);
+  await dual.getByText('Clôture anticipée du scrutin',{exact:true}).click();
   await dual.getByLabel('Motif de clôture anticipée').fill('Les deux personnes habilitées ont voté');
   await dual.getByRole('button',{name:'Clôturer par anticipation'}).click();
   await dual.getByRole('button',{name:'Valider et envoyer la réponse'}).waitFor();
@@ -137,7 +151,7 @@ try{
 
   await member.getByRole('button',{name:'Actualiser',exact:true}).click();
   await member.getByText('Réponse du CA Refusé',{exact:false}).waitFor();
-  await member.locator('[data-panel=notifications]').click();
+  await member.locator('#association-notifications').click();
   await member.getByRole('button',{name:'Réponse du CA disponible',exact:true}).first().click();
   await member.reload();
   await member.getByRole('heading',{name:title,exact:true}).waitFor();
@@ -153,6 +167,7 @@ try{
   await member.getByLabel('Liens (un par ligne)').fill('https://example.invalid/video');
   await member.getByRole('button',{name:'Enregistrer le brouillon'}).click();
   await member.getByRole('button',{name:'Ouvrir le vote',exact:true}).click();
+  await member.getByRole('radio',{name:'Pour',exact:true}).check();
   await member.getByRole('button',{name:'Enregistrer mon vote'}).click();
   await member.getByText('Votre vote · Pour',{exact:true}).waitFor();
   const ballot=await recorded(A,publication);
@@ -175,6 +190,16 @@ try{
   await member.getByRole('button',{name:publication,exact:true}).waitFor();
   await member.locator('#association-notifications').click();
   await member.getByRole('heading',{name:'Actions à traiter'}).waitFor();
+  await navigate(board,'fonctions');
+  await board.getByRole('heading',{name:'Fonctions et réglages',exact:true}).waitFor();
+  await navigate(technical,'settings');
+  await technical.getByRole('button',{name:'Administration technique',exact:true}).waitFor();
+  await technical.getByRole('button',{name:'Copies de travail',exact:true}).waitFor();
+  await navigate(technical,'association');
+  await technical.getByRole('button',{name:'Fichiers partagés',exact:true}).waitFor();
+  await board.goto(base+'/?partage=1#vie-associative/'+draft.id);
+  await board.getByRole('heading',{name:title,exact:true}).waitFor();
+  assert.match(new URL(board.url()).hash,/^#propositions\//);
   assert.deepEqual(errors,[]);
   console.log('Paquet VSV-TEST compilé : quatre profils, pièces et votes écrits dans PostgreSQL local ; captures dans '+captures);
 }finally{

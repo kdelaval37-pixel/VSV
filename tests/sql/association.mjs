@@ -63,6 +63,14 @@ const close=(actor,id)=>send(actor,'close',{item:id,confirmed:true,reason:'Clôt
 const expire=id=>query(`update public.vsv_association_items set deadline=clock_timestamp() where id=${sqlString(id)}`);
 const first=await get(A,item);
 assert.equal(Date.parse(first.deadline)-Date.parse(first.opened_at),72*3600000);
+assert.equal(first.author_name,undefined);
+assert.equal((await get(B,item)).author_name,'Fictif assoc-a');
+await query("update public.vsv_references set payload=jsonb_set(payload,'{fullName}',to_jsonb('Nouveau nom fictif'::text)) where kind='members' and id='assoc-a'");
+assert.equal((await get(B,item)).author_name,'Fictif assoc-a');
+await query("update public.vsv_references set payload=jsonb_set(payload,'{fullName}',to_jsonb('Fictif assoc-a'::text)) where kind='members' and id='assoc-a'");
+assert.equal((await get(B,item)).inElectorate,true);
+assert.equal((await get(ADMIN,item)).inElectorate,false);
+
 assert.equal(first.tally.eligible,2);
 await assert.rejects(()=>vote(ADMIN,item,'for'),/non habilité/);
 await assert.rejects(()=>vote(B,item,'against'),/Justification/);
@@ -262,4 +270,12 @@ assert.equal(adminRaces.filter(r=>r.status==='fulfilled').length,1);
 const remaining=await query('select user_id from public.vsv_access where active and technical_admin');
 await assert.rejects(()=>query(`select public.vsv_set_access('${remaining}','${remaining}',false)`),/administrateur actif/);
 await adminChange(remaining,remaining===ADMIN?OUT:ADMIN,true);
+const late=await draft(A,'project','Mandat ajouté après ouverture');
+await send(A,'open',{item:late,version:1});
+await term(OUT,'appoint','assoc-tech');
+assert.equal((await list(ADMIN)).board,true);
+assert.equal((await get(ADMIN,late)).inElectorate,false);
+assert.equal((await get(ADMIN,late)).eligibleToVote,false);
+await assert.rejects(()=>vote(ADMIN,late,'for'),/non habilité/);
+await term(OUT,'remove','assoc-tech');
 console.log('Association PostgreSQL : fonctions, AG, confidentialité, votes, concurrence et notifications vérifiés.');

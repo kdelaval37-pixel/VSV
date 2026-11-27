@@ -79,6 +79,7 @@ const associationModule=createAssociationModule({app,navigation,getRepositories:
   openDocument:(page,id)=>openRoute({page,id}),isActive:()=>associationPages.includes(activePage)});
 const hubModule=createHubModule({app,navigation,referenceUI,getRepositories:()=>repositories,onUpdate:syncData,openDocument:(kind,id)=>openRoute({page:kind,id})});
 installReferenceSelectors({app,getDocument:()=>activePage==='projects'?current:activePage==='meetings'?meetingModule.getCurrent():activePage==='pvs'?pvModule.getCurrent():null,getRepositories:()=>repositories,ui:referenceUI,save:()=>activePage==='projects'?save():activePage==='meetings'?meetingModule.saveReference():pvModule.saveReference(),render:()=>activePage==='projects'?editor():activePage==='meetings'?meetingModule.renderEditor():pvModule.renderEditor()});
+window.addEventListener('vsv-before-logout',event=>{if(!leave())event.preventDefault();});
 window.addEventListener('beforeunload',e=>{if(dirty||associationModule.hasUnsaved()||meetingModule.hasUnsaved()||pvModule.hasUnsaved()||reviewModule.hasUnsaved()||noticesModule.hasUnsaved()||hubModule.hasUnsaved()){e.preventDefault();e.returnValue='';}});home();
 
 async function pdf(){try{message('Dans la fenêtre d’impression, choisissez « Enregistrer au format PDF », puis Enregistrer. '+(dirty?'Attention : cette fiche contient des changements non sauvegardés.':''));await exportPdf({...structuredClone(current),actualPurchases:projectActual(readAll().operations??operations(),current.id)});}catch(e){message('Export PDF impossible : '+e.message,true);}}
@@ -93,17 +94,11 @@ function navigation(page){
   if(selected?.id&&documentRoutes.includes(page)&&page!=='hub')queueMicrotask(()=>{if(activePage!==page||app.querySelector('.hub-context'))return;const bar=document.createElement('div');bar.className='hub-context actions';bar.innerHTML='<button type="button" class="secondary" data-copy-link>Copier le lien</button><button type="button" class="secondary" data-prepare-mail>Préparer un message</button><button type="button" class="secondary" data-comments>Commentaires</button>';app.querySelector('.heading')?.after(bar);if(page==='meetings'){const carry=document.createElement('button');carry.className='secondary';carry.textContent='Reprendre les actions à suivre';bar.append(carry);carry.onclick=async()=>{await flushWrites();if(!leave())return;hubModule.carryMeeting(meetingModule.getCurrent(),async copy=>{copy.updatedAt=new Date().toISOString();await writeAll({meetings:meetings.map(m=>m.id===copy.id?copy:m)});syncData(readAll());meetingModule.openDocument(copy);});};}bar.querySelector('[data-copy-link]').onclick=async()=>{try{await navigator.clipboard.writeText(location.origin+location.pathname+routeHash(page,selected.id));message('Lien copié. Accès réservé aux comptes VSV autorisés.');}catch{message('Copiez l’adresse affichée dans le navigateur.');}};bar.querySelector('[data-prepare-mail]').onclick=async()=>{await flushWrites();if(leave())hubModule.prepareFromDocument(page,selected.id).catch(e=>message(e.message,true));};bar.querySelector('[data-comments]').onclick=()=>hubModule.commentOn(page,selected.id);});
   document.title='VSV — '+(pageTitles[page]||'Page indisponible');
   app.dataset.page=page;
+  window.dispatchEvent(new CustomEvent('vsv-page-controls',{detail:{page}}));
   app.classList.remove('page-enter');requestAnimationFrame(()=>app.classList.add('page-enter'));
 }
 function home(){
   current=null;meetingModule.clear();pvModule.clear();navigation('home');app.innerHTML=homeView(projects,blocked,meetings.length,pvs.length)+notice;hubModule.mountHome();
-  if(shared()){
-    const portal=document.createElement('section');portal.className='association-card';
-    portal.innerHTML='<h2>Vie associative</h2><p data-association-home></p><button class="secondary">Ouvrir le portail</button>';
-    portal.querySelector('button').onclick=()=>goToPage('vie-associative');
-    app.prepend(portal);associationModule.home(portal.querySelector('[data-association-home]'));
-  }
-
   if(blocked)message('Les données enregistrées sont illisibles. Elles sont préservées ; la création est bloquée. Ne les effacez pas avant de demander de l’aide.',true);
   document.querySelector('#home-create').onclick=()=>{current=project();dirty=false;markDraft('projects',false);editor();};
   for(const k of ['convocations','invitations'])document.querySelector('#home-'+k).onclick=()=>noticesModule.list(k);
@@ -115,7 +110,7 @@ function home(){
 async function goToPage(page){if(shared()?.locked)return;
   await flushWrites();await reviewModule.flush();if(!leave())return;
   dirty=false;markDraft('projects',false);
-  if(associationPages.includes(page))await associationModule.open(null,page);else if(['tasks','agenda','association','teams','communication'].includes(page))hubModule.list(page);else if(['convocations','invitations'].includes(page))noticesModule.list(page);else if(page==='shopping')shoppingModule.list();else if(page==='stocks')stocksModule.list();else if(page==='cash')cashModule.list();else if(page==='home')home();else if(page==='meetings')meetingModule.list();else if(page==='pvs')pvModule.list();else if(page==='reviews')reviewModule.list();else if(page==='settings'){navigation('settings');referenceUI.settings(app);}else if(page==='projects')dashboard();else{navigation(page);app.innerHTML='<section class=\"panel error\"><h1>Page indisponible</h1><p>Ce module n’est pas reconnu par cette version. Consultez la version dans les paramètres et rechargez après avoir conservé votre travail.</p></section>';}
+  if(associationPages.includes(page))await associationModule.open(null,page==='vie-associative'?'propositions':page);else if(['tasks','agenda','association','teams','communication'].includes(page))hubModule.list(page);else if(['convocations','invitations'].includes(page))noticesModule.list(page);else if(page==='shopping')shoppingModule.list();else if(page==='stocks')stocksModule.list();else if(page==='cash')cashModule.list();else if(page==='home')home();else if(page==='meetings')meetingModule.list();else if(page==='pvs')pvModule.list();else if(page==='reviews')reviewModule.list();else if(page==='settings'){navigation('settings');referenceUI.settings(app);}else if(page==='projects')dashboard();else{navigation(page);app.innerHTML='<section class=\"panel error\"><h1>Page indisponible</h1><p>Ce module n’est pas reconnu par cette version. Consultez la version dans les paramètres et rechargez après avoir conservé votre travail.</p></section>';}
   app.focus();window.scrollTo({top:0,behavior:'instant'});
 }
 
@@ -145,7 +140,7 @@ window.addEventListener('vsv-restore-draft',async e=>{await flushWrites();if(!le
 async function openRoute(route,force=false){
  if(!route)return;await flushWrites();if(!force&&!leave())return;
  if(shared())syncData(readAll());shared()?.releasePins();
- if(associationPages.includes(route.page)&&route.id){await associationModule.open(route.id,route.page);return;}
+ if(associationPages.includes(route.page)&&route.id){await associationModule.open(route.id,route.page==='vie-associative'?'propositions':route.page);return;}
  if(route.page==='dossier'&&route.id){hubModule.projectFolder(route.id);return;}
  if(route.id){const record=(readAll()[route.page]||[]).find(d=>d.id===route.id);if(!record){await goToPage(route.page);message('Document introuvable ou supprimé.',true);return;}
  dirty=false;markDraft('projects',false);

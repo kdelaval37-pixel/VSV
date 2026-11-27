@@ -1,3 +1,4 @@
+import {voteTimeRemaining,notificationCount,voteRestriction} from './association-presentation.js';
 import {filePayload} from './shared/files-ui.js';
 import {shared} from './shared/runtime.js';
 
@@ -17,7 +18,7 @@ const today = () => new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Pari
 const approvedPublication=item=>item.kind==='publication'&&item.closed&&
   (['retained','published'].includes(item.disposition?.decision)||
     (item.disposition?.decision!=='rejected'&&item.tally?.outcome==='approved'));
-const titles={propositions:'Propositions',publications:'Publications',votes:'Votes',notifications:'Notifications'};
+const titles={propositions:'Propositions',publications:'Publications',votes:'Votes',notifications:'Notifications',commissions:'Commissions et groupes','suivi-ca':'À traiter par le CA',fonctions:'Fonctions et réglages'};
 const outcomes = {approved:'Approuvé',refused:'Refusé',pending:'À décider'};
 const voteLabels = {for:'Pour',against:'Contre'};
 const filters = {draft:'Brouillon',open:'Vote ouvert',waiting:'Réponse à transmettre',closed:'Vote clos',handled:'Traité'};
@@ -74,13 +75,28 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       ${t.outcome?`<p>Résultat du vote <strong>${outcomes[t.outcome]}</strong>${t.tieBreak?` · Voix de départage ${voteLabels[t.tieBreak]}`:''}</p>`:''}`;
   }
 
+  function authorLine(item){
+    return manager()?`<p>${item.author_name?'Proposé par : '+escape(item.author_name):'Auteur à identifier'}</p>`:'';
+  }
+
+  function deadlineText(item){
+    const remaining=voteTimeRemaining(Date.parse(item.deadline)-Date.parse(state.now));
+    return `Échéance ${dateTime(item.deadline)} · ${item.closed||remaining==='Vote clos'?'Vote clos':remaining+' restantes au dernier rafraîchissement'}`;
+  }
+
   function detail(item) {
     const c=item.content;
     const files=item.files.map(file=>`<li>${button(escape(file.name),`data-file="${file.id}"`)}
       ${file.mime.startsWith('image/')?button('Aperçu photo',`data-image="${file.id}"`):''}
       ${item.mine&&!item.opened_at?button('Retirer',`data-detach="${file.id}"`):''}</li>`).join('');
-    const remaining=Math.max(0,Date.parse(item.deadline)-Date.parse(state.now));
-    const deadline=item.deadline?`<p>Échéance ${dateTime(item.deadline)}${item.closed?' · Scrutin clos':` · ${Math.ceil(remaining/60000)} min restantes au dernier rafraîchissement`}</p>`:'';
+    const deadline=item.deadline?`<p>${deadlineText(item)}</p>`:'';
+    const canVote=item.opened_at&&!item.closed&&item.eligibleToVote;
+    const individual=item.opened_at&&!item.closed?`<section class="association-card"><h3>Vote individuel</h3>
+      ${canVote?form('vote',
+        `<fieldset><legend>Votre choix</legend>${Object.entries(voteLabels).map(([key,label])=>
+          `<label><input type="radio" required name="choice" value="${key}" ${item.myVote?.choice===key?'checked':''}> ${label}</label>`).join('')}</fieldset>`+
+        (item.kind==='project'?area('reason','Justification (obligatoire en cas de vote contre)',item.myVote?.reason):''),
+        item.myVote?'Modifier mon vote':'Enregistrer mon vote'):`<p>${escape(voteRestriction(item,state))}</p>`}</section>`:'';
     const response=item.response;
     const treatment=response?`<p>Réponse du CA <strong>${outcomes[response.decision]}</strong> · ${dateTime(response.at)}</p>
       <p class="association-text">${escape(response.message)}</p>
@@ -94,7 +110,8 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
         ${escape(entry.date)} ${linksMarkup(entry.link)||''}</li>`).join('')}</ul></details>`:'';
     const refusalNotes=item.refusals?.length?`<details><summary>Motifs de refus sans attribution</summary>
       <p>Le texte peut permettre d’identifier son auteur.</p><ul>${item.refusals.map(r=>`<li>${escape(r)}</li>`).join('')}</ul></details>`:'';
-    return `<section class="association-card"><h2>${escape(c.title)}</h2>
+    return `<section class="association-card" data-proposal-detail><h2 tabindex="-1">${escape(c.title)}</h2>
+      ${authorLine(item)}
       ${item.kind==='project'&&item.opened_at&&!response?'<p><strong>En cours de traitement</strong></p>':''}
       <p class="association-text">${escape(c.description)}</p>
       ${[['But',c.goal],['Besoins',c.needs],['Notes',c.notes]].filter(([,v])=>v).map(([label,value])=>
@@ -108,14 +125,11 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       ${deadline}${tally(item)}
       ${item.president_state==='ambiguous'?'<p>Présidence · À vérifier</p>':''}
       ${item.myVote?`<p>Votre vote · ${voteLabels[item.myVote.choice]}${item.myVote.reason?` · ${escape(item.myVote.reason)}`:''}</p>`:''}
-      ${item.opened_at&&!item.closed&&item.eligibleToVote?form('vote',
-        selection('choice','Votre choix',Object.entries(voteLabels).map(([k,v])=>option(k,v,item.myVote?.choice)).join(''))+
-        (item.kind==='project'?area('reason','Justification (obligatoire en cas de vote contre)',item.myVote?.reason):''),
-        item.myVote?'Modifier mon vote':'Enregistrer mon vote'):''}
-      ${state.board&&item.kind==='project'&&item.opened_at&&!item.closed?form('close',
-        field('reason','Motif de clôture anticipée','','text',true),'Clôturer par anticipation'):''}
+      ${individual}
+      ${state.board&&item.kind==='project'&&item.opened_at&&!item.closed?`<details><summary>Clôture anticipée du scrutin</summary>
+        ${form('close',field('reason','Motif de clôture anticipée','','text',true),'Clôturer par anticipation')}</details>`:''}
       ${treatment}${disposition}${publicationHistory}${refusalNotes}
-      ${state.board&&item.closed&&item.kind==='project'?form(response?'correct':'respond',
+      ${state.board&&item.closed&&item.kind==='project'?'<h3>Réponse collective du CA</h3>'+form(response?'correct':'respond',
         selectDecision({approved:'Approuver',refused:'Refuser'},response?.decision || item.tally.outcome)+
         area('message','Réponse commune',response?.message)+area('reason','Motif de la décision ou de la correction',response?.reason)+
         field('reference','Référence de la décision',response?.reference),response?'Envoyer une correction':'Valider et envoyer la réponse'):''}
@@ -192,18 +206,14 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     let items=state.items.filter(item=>panel==='mine'?item.mine&&item.kind==='project':panel==='publications'?
       approvedPublication(item):panel==='votes'?
       (voteView==='mine'?Boolean(item.myVote):!item.closed&&item.opened_at&&item.eligibleToVote):panel==='queue'?
-        item.opened_at&&(item.kind==='project'||item.closed):false);
+        manager()&&item.opened_at&&(item.kind==='project'||item.closed):false);
     if(panel==='queue')items=items.sort((a,b)=>Number(Boolean(a.response||a.disposition))-Number(Boolean(b.response||b.disposition)));
     const current=state.items.find(i=>i.id===selected&&(panel!=='publications'||approvedPublication(i)));
     app.innerHTML=`<div class="heading"><h1>${titles[routePage]||'Portail associatif'}</h1>${button('Actualiser','data-reload')}</div>
       <p>${state.member?'Adhérent · '+escape(name(state.member)):'Compte sans fiche d’adhérent liée. Demandez une liaison explicite à un administrateur technique pour proposer ou voter.'}
         ${state.board?' · Membre du CA':''}${state.isPresident?' · Présidence':''}${state.admin?' · Administration technique':''}</p>
-      <div class="actions" aria-label="Vues associatives">
-        ${Object.entries({mine:'Mes propositions',publications:'Publications',groups:'Commissions et groupes',votes:'Votes',
-          ...(manager()?{queue:'À traiter par le CA',manage:'Fonctions et réglages'}:{}),notifications:
-          `Notifications (${state.notifications.filter(n=>!n.read).length})`}).map(([key,label])=>
-            button(label,`data-panel="${key}" aria-pressed="${key===panel}"`)).join('')}
-      </div><p data-assoc-message role="status"></p>
+      <p data-assoc-message role="status"></p>
+      ${['queue','manage'].includes(panel)&&!manager()?'<p>Accès réservé au CA et à l’administration technique.</p>':''}
       ${panel==='votes'?`<div class="actions">
         ${button('Votes en cours',`data-vote-view="open" aria-pressed="${voteView==='open'}"`)}
         ${button('Mes votes',`data-vote-view="mine" aria-pressed="${voteView==='mine'}"`)}
@@ -219,6 +229,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
         ${button(escape(n.label),`data-item="${n.item||''}" data-assignment="${n.group||''}"`)}${button(n.read?'Marquer non lue':'Marquer lue',
         `data-event="${n.key}" data-event-item="${n.item||''}" data-read="${n.read}"`)}
       </li>`).join('')||'<li>Aucune notification.</li>'}</ul>`:''}
+      ${draftKind?itemEditor():current?detail(current):''}
       ${['mine','publications','queue','votes'].includes(panel)?`<div class="actions">
         ${state.member&&panel==='mine'?button('Proposer un projet','data-new="project"'):''}
         <label>Rechercher <input data-assoc-search type="search"></label>
@@ -227,9 +238,14 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
           (i.kind==='project'?'waiting':'closed'):i.opened_at?'open':'draft'}">${button(escape(i.content.title),`data-item="${i.id}"`)}
           ${i.response?outcomes[i.response.decision]:i.closed?
             (i.kind==='project'?'Réponse à transmettre':outcomes[i.tally.outcome]+(i.tally.voters===0?' · Aucun vote':'')):
-            i.opened_at?'Vote ouvert':'Brouillon'}${panel==='publications'?' · '+(i.disposition?.decision==='published'?'Publiée':'À publier'):i.disposition?' · '+dispositions[i.disposition.decision]:''}${panel==='votes'&&i.myVote?' · Votre choix : '+voteLabels[i.myVote.choice]:''}</li>`).join('')||'<li>Aucun dossier dans cette vue.</li>'}</ul>`:''}
-      ${draftKind?itemEditor():current?detail(current):''}
+            i.opened_at?'Vote ouvert':'Brouillon'}${panel==='publications'?' · '+(i.disposition?.decision==='published'?'Publiée':'À publier'):i.disposition?' · '+dispositions[i.disposition.decision]:''}${panel==='votes'&&i.myVote?' · Votre choix : '+voteLabels[i.myVote.choice]:''}${authorLine(i)}${i.deadline?`<small>${deadlineText(i)}</small>`:''}</li>`).join('')||'<li>Aucun dossier dans cette vue.</li>'}</ul>`:''}
       <p>${button('Exporter mes dossiers accessibles','data-summary-backup')}</p>`;
+    const ballot=app.querySelector('[data-assoc-form="vote"]');
+    if(ballot?.elements.reason){
+      const updateReason=()=>{ballot.elements.reason.required=ballot.elements.choice.value==='against';};
+      ballot.addEventListener('change',updateReason);
+      updateReason();
+    }
     const search=app.querySelector('[data-assoc-search]');
     const filter=app.querySelector('[name=associationStatus]');
     if(search&&filter){
@@ -250,7 +266,8 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     const next=await api({op:'list'});
     if(token!==generation||!isActive())return;
     state=next;
-    window.dispatchEvent(new Event('vsv-association-changed'));
+    countGeneration++;
+    updateIndicators(next);
     render();
   }
 
@@ -328,7 +345,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       }
       if(op==='draft'){selected=input.item;draftKind=null;revisionFrom=null;}
       await load();
-      app.querySelector('[data-assoc-message]').textContent='Enregistré sur le serveur.';
+      app.querySelector('[data-assoc-message]').textContent=op==='vote'?'Vote enregistré sur le serveur.':'Enregistré sur le serveur.';
     });
   });
 
@@ -339,13 +356,9 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     const item=state.items.find(i=>i.id===selected);
     if(d.task){openDocument('hub',d.task);return;}
     if(d.voteView){if(!leave())return;voteView=d.voteView;selected=null;draftKind=null;render();return;}
-    if(d.panel){if(!leave())return;
-      const page={mine:'propositions',publications:'publications',votes:'votes',notifications:'notifications'}[d.panel];
-      if(page){open(null,page);return;}
-      panel=d.panel;selected=null;draftKind=null;revisionFrom=null;render();return;}
     if(d.new){if(!leave())return;selected=null;draftKind=d.new;revisionFrom=null;render();return;}
-    if(d.assignment){if(!leave())return;panel='groups';selected=null;render();app.querySelector(`[data-group-card="${d.assignment}"]`)?.scrollIntoView();return;}
-    if(d.item){if(!leave())return;selected=d.item;draftKind=null;revisionFrom=null;history.replaceState(null,'','#'+routePage+'/'+selected);render();app.querySelector('.association-card:last-child h2')?.scrollIntoView();return;}
+    if(d.assignment){if(!leave())return;open(null,'commissions').then(()=>app.querySelector(`[data-group-card="${d.assignment}"]`)?.scrollIntoView());return;}
+    if(d.item){if(!leave())return;selected=d.item;draftKind=null;revisionFrom=null;history.replaceState(null,'','#'+routePage+'/'+selected);render();app.querySelector('[data-proposal-detail] h2')?.focus();return;}
     if('version' in d){revisionFrom=item;selected=null;draftKind='publication';render();return;}
     if('project' in d){openDocument('projects',item.operational_project);return;}
     if('reload' in d){if(!leave())return;perform(target,load);return;}
@@ -400,7 +413,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
   });
 
   async function open(id=null,page='vie-associative') {
-    routePage=page;panel={propositions:'mine',publications:'publications',votes:'votes',notifications:'notifications'}[page]||'mine';
+    routePage=page;panel={propositions:'mine',publications:'publications',votes:'votes',notifications:'notifications',commissions:'groups','suivi-ca':'queue',fonctions:'manage'}[page]||'mine';
     voteView='open';unsaved=false;
     navigation(page);
     selected=id;draftKind=null;revisionFrom=null;
@@ -413,29 +426,38 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     }
   }
 
-  async function home(container) {
-    try {
-      const data=await api({op:'profile'});
-      if(!container.isConnected)return;
-      const unread=data.unread;
-      container.textContent=[data.member?'Adhérent':'Compte à lier',data.board?'CA':'',data.isPresident?'Présidence':'',data.admin?'Administration technique':'',
-        unread?`${unread} notification${unread>1?'s':''}`:''].filter(Boolean).join(' · ');
-    } catch {
-      if(container.isConnected)container.textContent='Informations associatives indisponibles.';
+  function updateIndicators(data){
+    const badge=document.querySelector('#association-notifications [data-action-count]');
+    if(badge){
+      badge.textContent=String(notificationCount(data));
+      badge.setAttribute('aria-label',badge.textContent+' éléments à traiter ou non lus');
     }
+    document.querySelectorAll('[data-nav="suivi-ca"],[data-nav="fonctions"]').forEach(button=>{
+      button.hidden=!(data.board||data.admin);
+    });
   }
 
   async function refreshCount(){
     const generation=++countGeneration;
-    const badge=document.querySelector('#association-notifications [data-action-count]');
-    if(!badge)return;
     try{
-      const data=await api({op:'profile'});
-      if(generation===countGeneration){
-        badge.textContent=String(data.actions?.length||0);
-        badge.setAttribute('aria-label',badge.textContent+' actions à traiter');
+      const onList=isActive()&&routePage==='notifications'&&!unsaved&&selected===null;
+      const data=await api({op:'notifications'});
+      if(generation!==countGeneration)return;
+      updateIndicators(data);
+      if(onList&&isActive()&&routePage==='notifications'&&!unsaved&&selected===null&&
+        JSON.stringify([state?.actions,state?.notifications])!==JSON.stringify([data.actions,data.notifications])){
+        const active=app.contains(document.activeElement)?document.activeElement:null;
+        state={...state,...data};
+        render();
+        if(active instanceof HTMLButtonElement){
+          const identity=JSON.stringify(active.dataset);
+          [...app.querySelectorAll('button')].find(button=>JSON.stringify(button.dataset)===identity)?.focus({preventScroll:true});
+        }
       }
-    }catch{if(generation===countGeneration)badge.textContent='—';}
+    }catch{
+      const badge=document.querySelector('#association-notifications [data-action-count]');
+      if(badge&&generation===countGeneration)badge.textContent='—';
+    }
   }
-  return {open,home,leave,refreshCount,hasUnsaved:()=>unsaved};
+  return {open,leave,refreshCount,hasUnsaved:()=>unsaved};
 }

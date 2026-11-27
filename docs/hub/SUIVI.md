@@ -194,3 +194,9 @@ Validation de cette évolution : 197 tests Node, contrôle Deno de `vsv-api`, m
 Le portail et les trois entrées associatives ont des routes propres. Les publications validées sont séparées des votes. Le compteur d’actions repose sur l’habilitation au scrutin, les bulletins déposés et les tâches explicitement affectées par identifiant. La migration additive corrige le réglage de durée, assure l’appartenance du président au CA et journalise les attributions techniques et les demandes d’invitation. Les envois publics automatiques sont réservés aux boîtes TEST explicitement configurées.
 
 Le workflow VSV-TEST lance Node, PostgreSQL et Chromium compilé, vérifie le catalogue d’un dump privé éphémère et enchaîne migration, API, site et contrôles hébergés. Parcours de 18 minutes et retour arrière dans [VALIDATION-PORTAIL-TEST.md](VALIDATION-PORTAIL-TEST.md).
+
+## Vote individuel et outils partagés — 27 novembre 2026
+
+La file CA sépare le bulletin, la clôture anticipée et la réponse collective. Un compte sans fiche active, sans mandat CA en exercice ou absent de l’instantané reçoit une explication. Les protections, la durée de 72 h et les listes historiques d’habilitation sont conservées. Le nom de l’auteur est figé à l’ouverture par la migration additive `202611270003_proposal_author.sql`. Pour les propositions antérieures sans instantané, le CA voit « Auteur à identifier ».
+
+La clochette et sa liste dédupliquent les actions et les informations non lues par objet. Les entrées associatives sont dans la navigation principale, et l’ancienne route du portail ouvre Propositions en conservant l’identifiant du dossier. Les outils partagés sont répartis entre Documents, Paramètres, le bas du menu et la récupération contextuelle. Le bouton Actualiser relit les données sans réouvrir la page active ni remplacer son formulaire. En cas de repli, republier uniquement le paquet VSV-TEST précédent en conservant le schéma et les instantanés ajoutés.
