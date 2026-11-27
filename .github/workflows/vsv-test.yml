@@ -71,8 +71,17 @@ jobs:
           JS
           # Keep the private dump on the ephemeral runner, outside the build and artifacts.
           umask 077
-          if ! docker run --rm -e VSV_TEST_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
-            sh -ec 'pg_dump -Fc --dbname="$VSV_TEST_DATABASE_URL"' >"$RUNNER_TEMP/vsv-before.dump" 2>"$RUNNER_TEMP/vsv-dump.log"; then
+          if ! docker run --rm --network host -e VSV_TEST_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            sh -ec 'pg_dump -Fc --schema=public --schema=auth --schema=storage --no-owner --no-privileges --dbname="$VSV_TEST_DATABASE_URL"' >"$RUNNER_TEMP/vsv-before.dump" 2>"$RUNNER_TEMP/vsv-dump.log"; then
+            if grep -qi 'server version mismatch' "$RUNNER_TEMP/vsv-dump.log"; then
+              echo 'Cause : version de PostgreSQL distante plus récente que pg_dump.'
+            elif grep -qi 'permission denied' "$RUNNER_TEMP/vsv-dump.log"; then
+              echo 'Cause : droits insuffisants sur les schémas de sauvegarde.'
+            elif grep -Eqi 'could not (connect|translate)|connection to server|password authentication failed' "$RUNNER_TEMP/vsv-dump.log"; then
+              echo 'Cause : connexion PostgreSQL TEST impossible depuis le conteneur.'
+            elif grep -Eqi 'docker:|executable file not found' "$RUNNER_TEMP/vsv-dump.log"; then
+              echo 'Cause : démarrage du client de sauvegarde impossible.'
+            fi
             echo 'Sauvegarde SQL TEST en échec. Migration arrêtée.'
             exit 1
           fi
