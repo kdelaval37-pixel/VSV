@@ -38,6 +38,16 @@ jobs:
           npm test
           VSV_BROWSER_EXECUTABLE="$(command -v google-chrome || command -v chromium)" VSV_ASSOCIATION_BROWSER=1 npm run test:sql
           node --input-type=module -e "import {upgradeSql} from './scripts/prepare-global.mjs'; process.stdout.write(await upgradeSql());" > "$RUNNER_TEMP/vsv-test.sql"
+      - name: Installer le client PostgreSQL 17
+        run: |
+          curl -fsS --max-time 30 https://www.postgresql.org/media/keys/ACCC4CF8.asc >"$RUNNER_TEMP/postgresql.asc"
+          fingerprint=$(gpg --show-keys --with-colons "$RUNNER_TEMP/postgresql.asc" | awk -F: '$1=="fpr" && !seen++ {print $10}')
+          test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          sudo install -m 0644 "$RUNNER_TEMP/postgresql.asc" /usr/share/keyrings/vsv-postgresql.asc
+          echo 'deb [signed-by=/usr/share/keyrings/vsv-postgresql.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' |
+            sudo tee /etc/apt/sources.list.d/vsv-postgresql.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
       - name: Vérifier la cible Pages et ses droits
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -77,17 +87,10 @@ jobs:
             exit 1
           fi
           [[ "$server_version" =~ ^[0-9]{6}$ ]]
-          client_major=$(pg_dump --version | sed -E 's/^pg_dump \(PostgreSQL\) ([0-9]+).*/\1/')
-          echo "PostgreSQL TEST : serveur majeur $((server_version / 10000)), client installé $client_major."
+          test "$((server_version / 10000))" -le 17
           export PGSSLMODE=require
-          dump=(pg_dump)
-          if ((client_major < server_version / 10000)); then
-            dump=(docker run --rm --network host -e VSV_TEST_DATABASE_URL -e PGSSLMODE "postgres:$((server_version / 10000))-alpine"
-              sh -ec 'exec pg_dump --dbname="$VSV_TEST_DATABASE_URL" "$@"' sh)
-          else
-            dump+=("--dbname=$VSV_TEST_DATABASE_URL")
-          fi
-          if ! "${dump[@]}" -Fc --schema=public >"$RUNNER_TEMP/vsv-before.dump" 2>"$RUNNER_TEMP/vsv-dump.log"; then
+          if ! /usr/lib/postgresql/17/bin/pg_dump -Fc --schema=public --dbname="$VSV_TEST_DATABASE_URL" \
+            >"$RUNNER_TEMP/vsv-before.dump" 2>"$RUNNER_TEMP/vsv-dump.log"; then
             if grep -Eqi 'permission denied|must be owner' "$RUNNER_TEMP/vsv-dump.log"; then
               echo 'Cause : droits insuffisants sur le schéma applicatif.'
             elif grep -Eqi 'could not (connect|translate)|connection to server|password authentication failed|tenant or user not found' "$RUNNER_TEMP/vsv-dump.log"; then
@@ -98,12 +101,7 @@ jobs:
             echo 'Sauvegarde SQL TEST en échec. Migration arrêtée.'
             exit 1
           fi
-          if ((client_major < server_version / 10000)); then
-            docker run --rm -i "postgres:$((server_version / 10000))-alpine" pg_restore --list \
-              <"$RUNNER_TEMP/vsv-before.dump" >"$RUNNER_TEMP/vsv-dump.list"
-          else
-            pg_restore --list "$RUNNER_TEMP/vsv-before.dump" >"$RUNNER_TEMP/vsv-dump.list"
-          fi
+          /usr/lib/postgresql/17/bin/pg_restore --list "$RUNNER_TEMP/vsv-before.dump" >"$RUNNER_TEMP/vsv-dump.list"
           grep -q 'vsv_association_items' "$RUNNER_TEMP/vsv-dump.list"
           echo 'Catalogue de la sauvegarde SQL TEST vérifié.'
           if ! PGSSLMODE=require psql -X -q -v ON_ERROR_STOP=1 --dbname="$VSV_TEST_DATABASE_URL" \
