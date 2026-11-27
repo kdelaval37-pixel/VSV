@@ -4,7 +4,11 @@ Dernière mise à jour : 23 octobre 2026. Branche d’intégration : `feature/hu
 
 ## Préparation de la publication VSV officiel
 
-Le 27 novembre 2026, l’automatisation de publication a été préparée sur `release/vsv-association-production`. Le workflow de préparation a désactivé le déclenchement automatique Cloudflare de `vsv` et vérifié le maintien du déploiement canonique. `main` et la version officielle `e9b0aaa43b-6f2ca38f39` sont restés en place. Le contrôle préalable confirme trois droits Supabase manquants avec le jeton actuel : configuration Auth, configuration Storage et liste des buckets. L’identité de lecture Storage reste à configurer et la première sauvegarde à qualifier. Le code de livraison et le code actuellement servi sur TEST divergent. Valider une version TEST réunie avant toute publication. [Procédure de livraison](LIVRAISON-AUTOMATIQUE-PRODUCTION.md)
+Le 27 novembre 2026, l’automatisation de publication a été préparée sur `release/vsv-association-production`. Le workflow de préparation a désactivé le déclenchement automatique Cloudflare de `vsv` et vérifié le maintien du déploiement canonique. `main` et la version officielle `e9b0aaa43b-6f2ca38f39` sont restées en place. [Procédure de livraison](LIVRAISON-AUTOMATIQUE-PRODUCTION.md)
+
+Le contrôle hébergé a confirmé les droits du jeton de lecture Supabase et l’accès en lecture seule de l’identité dédiée aux deux buckets Storage. L’exécution de sauvegarde a vérifié la restauration sur PostgreSQL 17 isolé, les fichiers Storage et la configuration déchiffrée. Le propriétaire a confirmé que l’empreinte de l’archive correspondait, que son déchiffrement local avait réussi et que `configuration.json` était présent dans le TAR et référencé par le manifeste. La variable GitHub `VSV_BACKUP_AGE_VERIFIED_RECIPIENT` reste à renseigner dans `VSV-PRODUCTION` avec la même clé publique que `VSV_BACKUP_AGE_RECIPIENT`. [Contrôle des accès](https://github.com/kdelaval37-pixel/VSV/actions/runs/46063144756) · [Sauvegarde de qualification](https://github.com/kdelaval37-pixel/VSV/actions/runs/46063210701)
+
+Le code de livraison et le code actuellement servi sur TEST divergent. La publication dépend de la validation d’une version TEST réunie.
 
 ## Cibles et limites
 
