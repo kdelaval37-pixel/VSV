@@ -188,3 +188,9 @@ Branche `feature/fonctions-associatives-votes` issue de `a8337aa`, tête de `fea
 - Tests Node et PostgreSQL jetable, parcours compilé réel sur Chromium et quatre comptes fictifs, capture des écrans et vérification d’une restauration isolée. Voir [LIVRAISON-ASSOCIATION.md](LIVRAISON-ASSOCIATION.md) pour le parcours TEST, le retour arrière, les limites et la préparation d’une publication future soumise à validation.
 
 Validation de cette évolution : 197 tests Node, contrôle Deno de `vsv-api`, migrations groupées appliquées deux fois, tests SQL de confidentialité et de concurrence, puis restauration de la base dans un second PostgreSQL jetable. Le parcours compilé confirme les écritures durables pour les quatre profils ainsi que le suivi d’une publication. La suite historique du paquet compilé passe et le rendu de la fiche projet A4 comparée reste identique au pixel près. Aucun de ces essais ne constitue une validation hébergée de VSV-TEST.
+
+## Navigation, invitations et administration — 27 novembre 2026
+
+Le portail et les trois entrées associatives ont des routes propres. Les publications validées sont séparées des votes. Le compteur d’actions repose sur l’habilitation au scrutin, les bulletins déposés et les tâches explicitement affectées par identifiant. La migration additive corrige le réglage de durée, assure l’appartenance du président au CA et journalise les attributions techniques et les demandes d’invitation. Les envois publics automatiques sont réservés aux boîtes TEST explicitement configurées.
+
+Le workflow VSV-TEST lance Node, PostgreSQL et Chromium compilé, vérifie le catalogue d’un dump privé éphémère et enchaîne migration, API, site et contrôles hébergés. Parcours de 18 minutes et retour arrière dans [VALIDATION-PORTAIL-TEST.md](VALIDATION-PORTAIL-TEST.md).

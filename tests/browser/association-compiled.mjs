@@ -34,6 +34,7 @@ const service=await serveShared({port:0,configure(fixture,users){
   users.set('dual@example.invalid',OUT);
   fixture.users.set(OUT,{user_id:OUT,technical_admin:true,active:true});
   fixture.db.canEditAg=canEdit;
+  fixture.db.associationActions=async actor=>JSON.parse(await query(`select public.vsv_association_actions('${actor}')`));
   fixture.db.association=async(actor,input)=>rpc(actor,input);
 }});
 const browser=await chromium.launch({headless:true,executablePath:process.env.VSV_BROWSER_EXECUTABLE||'/usr/bin/chromium',args:['--no-sandbox']});
@@ -140,7 +141,11 @@ try{
   await member.getByRole('button',{name:'Réponse du CA disponible',exact:true}).first().click();
   await member.reload();
   await member.getByRole('heading',{name:title,exact:true}).waitFor();
-  await member.locator('[data-panel=mine]').click();
+  await navigate(member,'propositions');
+  await member.getByRole('heading',{name:'Propositions',exact:true}).waitFor();
+  await navigate(member,'publications');
+  await member.getByRole('heading',{name:'Publications',exact:true}).waitFor();
+  await navigate(member,'votes');
   await member.getByRole('button',{name:'Proposer une publication',exact:true}).click();
   const publication='Publication Facebook fictive';
   await member.getByLabel('Titre interne').fill(publication);
@@ -163,6 +168,13 @@ try{
   await board.getByText(/Suivi du CA · Publiée manuellement/).waitFor();
   assert.equal((await recorded(B,publication)).disposition.decision,'published');
   await board.screenshot({path:captures+'/suivi-publication-bureau.png'});
+  await navigate(member,'publications');
+  await member.getByRole('button',{name:publication,exact:true}).waitFor();
+  await navigate(member,'votes');
+  await member.getByRole('button',{name:'Mes votes',exact:true}).click();
+  await member.getByRole('button',{name:publication,exact:true}).waitFor();
+  await member.locator('#association-notifications').click();
+  await member.getByRole('heading',{name:'Actions à traiter'}).waitFor();
   assert.deepEqual(errors,[]);
   console.log('Paquet VSV-TEST compilé : quatre profils, pièces et votes écrits dans PostgreSQL local ; captures dans '+captures);
 }finally{

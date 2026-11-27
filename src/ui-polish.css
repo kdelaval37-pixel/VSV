@@ -101,3 +101,11 @@
   .association-image { display: block; max-inline-size: min(100%, 32rem); max-block-size: 25rem; }
   .association-card pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 }
+
+@media screen {
+  #association-notifications { display: inline-flex; align-items: center; gap: .45rem; margin-block-end: .4rem; }
+  #association-notifications[hidden] { display: none; }
+  #association-notifications [data-action-count] { min-inline-size: 1.5em; text-align: center; font-weight: 700; }
+  [data-batch] fieldset { display: grid; gap: .35rem; max-block-size: 14rem; overflow: auto; }
+  [data-batch] fieldset label[hidden] { display: none; }
+}

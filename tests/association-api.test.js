@@ -35,3 +35,29 @@ test('association : un refus d’opération est distinct de la suspension de com
   assert.equal(suspended.status,403);
   assert.equal(suspended.body.code,undefined);
 });
+
+test('invitations groupées : aperçu stable, suspension, doublons et résultat individuel',async()=>{
+  const fixture=memoryServer();
+  fixture.db.invitationAccounts=async()=>[{email:'suspendu@example.invalid',active:false}];
+  const {ADMIN}=await import('./helpers/shared-fixture.js');
+  const recipients=['test@example.invalid','suspendu@example.invalid','TEST@example.invalid','invalide'].map(email=>({email}));
+  const preview=await fixture.call(ADMIN,{action:'invite-preview',recipients});
+  assert.deepEqual(preview.body.rows.map(r=>r.state),['prêt','suspendu','doublon','invalide']);
+  assert.equal((await fixture.call(A,{action:'invite-preview',recipients})).status,403);
+  assert.equal((await fixture.call(ADMIN,{action:'invite-batch',recipients,confirmed:true,expected:[]})).status,400);
+  const sent=await fixture.call(ADMIN,{action:'invite-batch',recipients,confirmed:true,expected:preview.body.rows});
+  assert.deepEqual(sent.body.rows.map(r=>r.state),['envoyé','suspendu','doublon','invalide']);
+  assert.equal(fixture.invitations,1);
+});
+
+test('demande publique : réponse identique et envoi manuel par défaut',async()=>{
+  const fixture=memoryServer();
+  const calls=[];
+  fixture.db.requestInvitation=async(...args)=>{calls.push(args);return false;};
+  const known=await fixture.call(null,{action:'request-invitation',email:' TEST@example.invalid '});
+  const invalid=await fixture.call(null,{action:'request-invitation',email:'invalide'});
+  assert.equal(known.status,202);
+  assert.deepEqual(known.body,invalid.body);
+  assert.deepEqual(calls,[['test@example.invalid',false]]);
+  assert.equal(fixture.invitations,0);
+});

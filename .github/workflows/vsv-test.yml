@@ -2,7 +2,7 @@ name: Déployer VSV-TEST
 on:
   push:
     branches: [feature/fonctions-associatives-votes]
-    paths: ['.github/workflows/vsv-test.yml']
+    paths: ['.github/workflows/vsv-test.yml', 'src/**', 'index.html', 'supabase/**', 'scripts/**', 'tests/**', 'package*.json']
   workflow_dispatch:
 permissions:
   contents: read
@@ -32,15 +32,12 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: 2.75.0
-      - name: Tester et préparer le paquet TEST
-        env:
-          VSV_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VSV_SUPABASE_PUBLISHABLE_KEY }}
+      - name: Tester et préparer les migrations TEST
         run: |
           npm ci
           npm test
+          VSV_BROWSER_EXECUTABLE="$(command -v google-chrome || command -v chromium)" VSV_ASSOCIATION_BROWSER=1 npm run test:sql
           node --input-type=module -e "import {upgradeSql} from './scripts/prepare-global.mjs'; process.stdout.write(await upgradeSql());" > "$RUNNER_TEMP/vsv-test.sql"
-          npm run build:pages
-          jq -e --arg sha "${GITHUB_SHA:0:10}" '.target == "VSV-TEST" and .commit == $sha' dist/build-manifest.json >/dev/null
       - name: Vérifier la cible Pages et ses droits
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -52,7 +49,7 @@ jobs:
             "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/vsv-test" |
             jq -er 'select(.success and .result.name == "vsv-test" and .result.subdomain == "vsv-test.pages.dev") | .result.production_branch | select(test("^[A-Za-z0-9][A-Za-z0-9._/-]*$"))')
           printf 'VSV_PAGES_BRANCH=%s\n' "$branch" >> "$GITHUB_ENV"
-      - name: Appliquer et vérifier les migrations TEST
+      - name: Sauvegarder, appliquer et vérifier les migrations TEST
         env:
           VSV_TEST_DATABASE_URL: ${{ secrets.VSV_TEST_DATABASE_URL }}
         run: |
@@ -72,13 +69,23 @@ jobs:
             process.exit(1);
           }
           JS
+          # Keep the private dump on the ephemeral runner, outside the build and artifacts.
+          umask 077
+          if ! docker run --rm -e VSV_TEST_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
+            sh -ec 'pg_dump -Fc --dbname="$VSV_TEST_DATABASE_URL"' >"$RUNNER_TEMP/vsv-before.dump" 2>"$RUNNER_TEMP/vsv-dump.log"; then
+            echo 'Sauvegarde SQL TEST en échec. Migration arrêtée.'
+            exit 1
+          fi
+          docker run --rm -i postgres:17-alpine pg_restore --list <"$RUNNER_TEMP/vsv-before.dump" >"$RUNNER_TEMP/vsv-dump.list"
+          grep -q 'vsv_association_items' "$RUNNER_TEMP/vsv-dump.list"
+          echo 'Catalogue de la sauvegarde SQL TEST vérifié.'
           if ! PGSSLMODE=require psql -X -q -v ON_ERROR_STOP=1 --dbname="$VSV_TEST_DATABASE_URL" \
             -f "$RUNNER_TEMP/vsv-test.sql" >"$RUNNER_TEMP/vsv-sql.log" 2>&1; then
             echo 'Migration TEST en échec. Journal SQL masqué pour protéger les données de connexion.'
             exit 1
           fi
           test "$(PGSSLMODE=require psql -XAtq -v ON_ERROR_STOP=1 --dbname="$VSV_TEST_DATABASE_URL" \
-            -c "select to_regprocedure('public.vsv_association(uuid,jsonb)') is not null" 2>/dev/null)" = t
+            -c "select to_regprocedure('public.vsv_association_actions(uuid)') is not null" 2>/dev/null)" = t
       - name: Déployer et vérifier vsv-api sur TEST
         env:
           SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
@@ -94,6 +101,16 @@ jobs:
             --data '{"action":"association","op":"profile"}' "$VSV_SUPABASE_URL/functions/v1/vsv-api")
           test "$code" = 401
           jq -e '.message == "Connexion requise."' "$RUNNER_TEMP/api-response" >/dev/null
+          code=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' \
+            -H "Origin: https://vsv-test.pages.dev" -H 'Content-Type: application/json' \
+            --data '{"action":"request-invitation","email":""}' "$VSV_SUPABASE_URL/functions/v1/vsv-api")
+          test "$code" = 202
+      - name: Construire le site VSV-TEST
+        env:
+          VSV_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VSV_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          npm run build:pages
+          jq -e --arg sha "${GITHUB_SHA:0:10}" '.target == "VSV-TEST" and .commit == $sha' dist/build-manifest.json >/dev/null
       - name: Publier dans le projet Pages vsv-test
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}

@@ -201,4 +201,65 @@ const sealed=Number(await query('select public.vsv_association_seal()'));
 assert.ok(sealed>=4);
 assert.equal(await query('select public.vsv_association_seal()'),'0');
 assert.equal((await get(B,p)).tally.tieBreak,'for');
+const durationRace=await Promise.allSettled([send(B,'duration',{hours:40,expectedHours:36}),
+  send(ADMIN,'duration',{hours:42,expectedHours:36})]);
+assert.equal(durationRace.filter(x=>x.status==='fulfilled').length,1);
+assert.equal((await get(B,p)).duration_hours,24);
+await send(B,'duration',{hours:36,expectedHours:(await list(B)).hours});
+const actions=async actor=>JSON.parse(await query(`select public.vsv_association_actions(${sqlString(actor)})`));
+const actionPublication=await publication('Rappel de vote fictif');
+assert.ok((await actions(A)).some(a=>a.id===actionPublication));
+await vote(A,actionPublication,'for');
+assert.ok(!(await actions(A)).some(a=>a.id===actionPublication));
+await expire(actionPublication);
+assert.ok(!(await actions(B)).some(a=>a.id===actionPublication));
+const assignedTask='portal-task-test';
+await query(`insert into public.vsv_documents(kind,id,payload) values('hub','${assignedTask}',
+  '{"type":"task","ownerId":"assoc-a","title":"Rappel fictif","status":"À faire"}')`);
+assert.ok((await actions(A)).some(a=>a.id===assignedTask));
+assert.ok(!(await actions(B)).some(a=>a.id===assignedTask));
+await query(`update public.vsv_documents set payload=jsonb_set(payload,'{status}','"Validé"') where id='${assignedTask}'`);
+assert.ok(!(await actions(A)).some(a=>a.id===assignedTask));
+await term(OUT,'appoint','assoc-tech','president');
+assert.equal((await list(ADMIN)).board,true);
+await assert.rejects(()=>term(OUT,'remove','assoc-tech'),/Traitez la présidence/);
+await term(OUT,'appoint','assoc-dual','president');
+await term(OUT,'remove','assoc-tech');
+const requestId=crypto.randomUUID();
+const adminChange=(actor,target,granted,id=crypto.randomUUID())=>query(
+  `select public.vsv_change_technical_admin('${actor}','${target}',${granted},'Audit fictif','${id}')`);
+await assert.rejects(()=>adminChange(B,A,true),/Accès VSV refusé/);
+await adminChange(ADMIN,A,true,requestId);
+await adminChange(ADMIN,A,true,requestId);
+await adminChange(ADMIN,A,false);
+assert.equal(await query("select count(*) from public.vsv_association_audit where event='technical-admin'"),'2');
+await Promise.all(Array.from({length:4},()=>query("select public.vsv_request_invitation('demande@example.invalid')")));
+assert.equal(await query("select count(*) from public.vsv_invitation_requests"),'1');
+assert.equal(await query("select count(*) from public.vsv_invites where email='demande@example.invalid'"),'0');
+await query(`select public.vsv_review_invitation('${ADMIN}','demande@example.invalid')`);
+assert.equal(await query("select state from public.vsv_invitation_requests"),'reviewed');
+const autoEmail='automatique@example.invalid';
+const invitedId=crypto.randomUUID();
+await query(`insert into public.vsv_references(kind,id,payload) values
+ ('members','invite-fictive','{"email":"${autoEmail}","category":"Administrateurs"}'),
+ ('members','invite-partage-a','{"email":"partage@example.invalid"}'),
+ ('members','invite-partage-b','{"email":"partage@example.invalid"}')`);
+const requestAuto=email=>query(`select public.vsv_request_invitation(${sqlString(email)},true)`);
+assert.equal(await requestAuto('partage@example.invalid'),'f');
+assert.equal(await requestAuto('absente@example.invalid'),'f');
+const reservations=await Promise.all(Array.from({length:3},()=>requestAuto(autoEmail)));
+assert.deepEqual(reservations.sort(),['f','f','t']);
+assert.equal(await query(`select public.vsv_claim_invite('${ADMIN}','${autoEmail}')`),'f');
+await query(`insert into auth.users(id,email) values('${invitedId}','${autoEmail}');
+ select public.vsv_finish_public_invite('${autoEmail}','${invitedId}')`);
+assert.equal(await query(`select public.vsv_accept_public_invite('${invitedId}')`),'f');
+await query(`update auth.users set email_confirmed_at=now() where id='${invitedId}'`);
+assert.equal(await query(`select public.vsv_accept_public_invite('${invitedId}')`),'t');
+assert.equal(await query(`select technical_admin from public.vsv_access where user_id='${invitedId}'`),'f');
+assert.equal((await list(invitedId)).member,'invite-fictive');
+const adminRaces=await Promise.allSettled([adminChange(ADMIN,OUT,false),adminChange(OUT,ADMIN,false)]);
+assert.equal(adminRaces.filter(r=>r.status==='fulfilled').length,1);
+const remaining=await query('select user_id from public.vsv_access where active and technical_admin');
+await assert.rejects(()=>query(`select public.vsv_set_access('${remaining}','${remaining}',false)`),/administrateur actif/);
+await adminChange(remaining,remaining===ADMIN?OUT:ADMIN,true);
 console.log('Association PostgreSQL : fonctions, AG, confidentialité, votes, concurrence et notifications vérifiés.');
