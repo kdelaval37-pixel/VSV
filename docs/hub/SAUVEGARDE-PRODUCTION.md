@@ -1,10 +1,33 @@
-# Sauvegarder et vérifier VSV officiel avant la fusion
+# Sauvegarder VSV officiel avant la fusion
 
-## Lancement
+## Les trois réglages supplémentaires
 
-Le workflow `.github/workflows/vsv-production-backup.yml` s’exécute seulement sur `release/vsv-association-production` dans `kdelaval37-pixel/VSV`. GitHub exige le fichier sur la branche par défaut pour le bouton **Run workflow** et pour `gh workflow run`. Le lancement manuel passe donc par un commit vide dont le message exact est `Lancer la sauvegarde privée VSV`. Il conserve l’arbre Git du candidat. Les autres pushes sur la branche ne lancent aucune sauvegarde. [Règles GitHub sur workflow_dispatch](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)
+Dans **Settings → Environments → VSV-PRODUCTION**, conserver les accès existants. GitHub a déjà confirmé les deux règles exactes `main` et `release/vsv-association-production`. Retirer la règle de livraison après avoir récupéré et vérifié l’archive.
 
-Dans **Settings → Environments → VSV-PRODUCTION → Deployment branches and tags**, ajouter temporairement **une règle de branche exacte** `release/vsv-association-production` à côté de celle de `main`. Retirer cette règle après l’exécution et garder celle de `main`. Une fois les accès ci-dessous configurés, depuis un checkout propre et à jour de la branche candidate :
+| Réglage | Valeur |
+| --- | --- |
+| Variable `VSV_BACKUP_AGE_RECIPIENT` | Clé **publique** age qui commence par `age1`, générée sur l’ordinateur qui récupérera l’archive. La clé privée reste sur cet ordinateur. |
+| Secret `VSV_BACKUP_STORAGE_SESSION_TOKEN` | Jeton d’accès d’une session Supabase récente du projet `zbbxhhtqcyryabfftbvq`. Le compte doit pouvoir lire chaque objet inventorié dans Storage, y compris dans `vsv-private` et `vsv-private-admin`. Le workflow utilise le droit **SELECT** sur `storage.objects` via les politiques en place, et n’effectue que des requêtes GET authentifiées. Il réutilise `VSV_SUPABASE_PUBLISHABLE_KEY`. |
+| Secret `VSV_BACKUP_CONFIGURATION_JSON` | Inventaire JSON privé de la configuration officielle, limité à 48 Kio par GitHub. Voir son contenu ci-dessous. |
+
+Le rôle de `VSV_PRODUCTION_DATABASE_URL` doit pouvoir lire tous les enregistrements des schémas `public`, `auth` et `storage`, y compris ceux protégés par RLS. Le workflow utilise PostgreSQL 17, un instantané partagé et une transaction en lecture seule. Les enregistrements source, les droits et les services restent intacts. La session Storage doit rester valide pendant la copie. Si l’identité ne voit aucun objet d’un bucket sensible, utiliser une identité de sauvegarde autorisée via une politique **SELECT** ciblée. Les clés S3, AWS et la clé `service_role` peuvent rester hors du workflow.
+
+Le JSON de configuration contient `project: "zbbxhhtqcyryabfftbvq"` et cinq objets non vides : `auth` (origines, redirections et fournisseurs), `storage` (buckets, politiques et réglages hors SQL), `edge` (version, emplacement du code récupérable, réglages), `cloudflare` (projet, domaines, build, déploiement courant et retour arrière) et `secretRecovery` (références privées permettant de retrouver les valeurs nécessaires à une reprise). Inclure les tâches externes utilisées. Les valeurs des secrets que les plateformes ne permettent pas de relire doivent rester dans un coffre privé accessible à l’exploitant. Le workflow vérifie l’intégrité et la lisibilité de cet inventaire et ne réactive aucun fournisseur. Vérifier séparément la récupération des valeurs référencées avant d’attester la couverture de configuration.
+
+## Installer age et préparer la clé
+
+Installer **age** sur l’ordinateur de récupération depuis les binaires officiels, avec `age` et `age-keygen` disponibles dans PowerShell. [Téléchargements age](https://github.com/FiloSottile/age/releases)
+
+```powershell
+age-keygen -o .\vsv-backup.agekey
+age-keygen -y .\vsv-backup.agekey
+```
+
+Copier **uniquement** la ligne publique `age1…` dans la variable GitHub. Conserver le fichier `vsv-backup.agekey` dans un emplacement protégé, avec une copie sûre séparée de l’archive. Ni ce fichier ni le jeton de session ni le JSON de configuration ne doivent être envoyés dans le chat.
+
+## Lancement volontaire après autorisation
+
+GitHub exige le fichier sur la branche par défaut pour **Run workflow**. GitHub a déjà enregistré le workflow via un push sur la branche de livraison et ignoré ce premier push de préparation. Le lancement explicite utilise un commit vide avec le message exact ci-dessous, ce qui conserve l’arbre Git du candidat :
 
 ```sh
 git switch release/vsv-association-production
@@ -13,32 +36,28 @@ git commit --allow-empty -m "Lancer la sauvegarde privée VSV"
 git push origin HEAD:refs/heads/release/vsv-association-production
 ```
 
-L’exécution apparaît sous **Actions → Sauvegarder et vérifier VSV officiel**. Le script de sauvegarde n’exécute aucun SQL d’écriture sur la source. Il n’appelle ni l’API Cloudflare, ni une commande de migration, ni un déploiement. L’unique écriture distante est l’archive dans le coffre privé.
+Aucun autre push sur cette branche ne lance le travail de sauvegarde. Le workflow ne fuse aucune branche, n’applique aucune migration et ne déploie aucun service. Il prend le même verrou de concurrence GitHub que le déploiement de production.
 
-## Accès et configuration
+[Exécution de préparation](https://github.com/kdelaval37-pixel/VSV/actions/runs/46041090094) · [Règles de déclenchement GitHub Actions](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#workflow_dispatch)
 
-Conserver `VSV_PRODUCTION_DATABASE_URL` déjà configuré. Le rôle de cette URI doit pouvoir lire toutes les lignes des schémas `public`, `auth` et `storage`, indépendamment des limitations RLS. L’export utilise le client PostgreSQL 17 et attend une source de la même version majeure. Il ouvre une transaction en lecture seule et échoue si la visibilité est insuffisante. Le workflow n’utilise ni le jeton de déploiement Supabase ni celui de Cloudflare.
+## Télécharger et vérifier sur Windows
 
-| Entrée de l’environnement GitHub | Valeur et droits |
-| --- | --- |
-| Secret `VSV_BACKUP_STORAGE_SESSION_TOKEN` | Jeton de session Supabase de courte durée d’un compte de sauvegarde autorisé sur **le projet officiel**. Le compte doit pouvoir lire les objets de tous les buckets inventoriés, y compris `vsv-private` et `vsv-private-admin`. Le protocole S3 doit être activé. Les politiques Storage doivent permettre **SELECT** pour cette identité. Le job utilise seulement **GetObject**, sans besoin de listage S3, d’écriture ou de suppression. |
-| Variables `VSV_BACKUP_STORAGE_ANON_KEY`, `VSV_BACKUP_STORAGE_REGION` | Clé publique historique **anon** et région Storage du projet officiel, visibles dans Supabase. La clé publique **Publishable** déjà configurée ne remplace pas la clé **anon** pour l’authentification S3 par session. |
-| Variables `VSV_BACKUP_AWS_ROLE_ARN`, `VSV_BACKUP_AWS_REGION` | Rôle d’un coffre AWS privé existant, assumable via GitHub OIDC. Pour AWS IAM, limiter l’audience à `sts.amazonaws.com` et le sujet à `repo:kdelaval37-pixel/VSV:environment:VSV-PRODUCTION`. Autoriser une session de 2 h pour la copie et la relecture. L’environnement GitHub assure la restriction de branche. |
-| Variables `VSV_BACKUP_BUCKET`, `VSV_BACKUP_AWS_ACCOUNT_ID`, `VSV_BACKUP_KMS_KEY_ARN` | Bucket privé, ID de son compte propriétaire et **ARN de la clé KMS**. Les quatre protections Block Public Access du bucket doivent être actives. Idéalement le coffre est dans un compte distinct de celui qui exploite la production. |
-| Variables `VSV_BACKUP_CONFIG_KEY`, `VSV_BACKUP_CONFIG_SHA256` | Chemin sous `vsv-production/configuration/` et empreinte SHA-256 d’un export de configuration fourni par l’exploitant, stocké dans le même coffre, chiffré avec la même clé. |
+Quand l’exécution a réussi, ouvrir **Actions → Sauvegarder et vérifier VSV officiel → l’exécution concernée → Artifacts**. Télécharger `vsv-production-chiffre-<exécution>-<tentative>`, puis décompresser le ZIP dans un dossier privé. Il contient seulement `vsv-production.tar.age`. L’artefact expire au bout de sept jours. Le dépôt est public et le **fichier chiffré** peut être téléchargeable par d’autres personnes connectées à GitHub. La clé propriétaire détermine qui peut lire son contenu.
 
-Le rôle AWS a besoin de `s3:GetBucketPublicAccessBlock` sur le bucket, de `s3:GetObject` sur l’objet de configuration et de `s3:PutObject`, `s3:GetObject` et `s3:AbortMultipartUpload` sous `vsv-production/backups/`. Le transfert multicomposant a besoin de la permission d’annuler en cas d’échec. Donner `kms:Decrypt` et `kms:GenerateDataKey` sur la clé de ce coffre, via S3, avec une politique de clé compatible. Le rôle n’a pas besoin de `s3:DeleteObject`, d’un accès public, de permissions Pages ou Edge, ni de droits sur la source Supabase. Utiliser les réglages GitHub et le coffre pour les valeurs. Aucun jeton, mot de passe, lien signé ou contenu d’archive dans le chat ou dans le dépôt.
+Dans PowerShell, depuis ce dossier, vérifier l’empreinte du fichier contre le SHA-256 du **fichier chiffré** affiché dans le résumé GitHub. Déchiffrer ensuite vers un dossier privé sur disque chiffré en utilisant le chemin de la clé privée.
 
-Le JSON de configuration associe `project: "zbbxhhtqcyryabfftbvq"` à cinq objets non vides : `auth` (origines, redirections, fournisseurs et réglages nécessaires), `storage` (buckets, politiques et réglages hors SQL), `edge` (version et code récupérable des fonctions, réglages et noms des secrets), `cloudflare` (projet, domaines, build, déploiement courant et retour arrière) et `secretRecovery` (références privées vérifiées vers les valeurs nécessaires à une reprise). Inclure les tâches ou réglages externes utilisés. Vérifier la configuration dans son coffre et renseigner son SHA-256. Le workflow ne peut pas extraire les valeurs de secrets Supabase ou Cloudflare à partir des accès existants.
+```powershell
+Get-FileHash .\vsv-production.tar.age -Algorithm SHA256
+age -d -i "C:\chemin-prive\vsv-backup.agekey" -o .\vsv-production.tar .\vsv-production.tar.age
+tar -tf .\vsv-production.tar
+```
 
-[Authentification S3 Supabase et RLS](https://supabase.com/docs/guides/storage/s3/authentication) · [GitHub OIDC dans AWS](https://docs.github.com/en/actions/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services)
+Le runner vérifie le chiffrement par un déchiffrement avec une seconde identité temporaire, détruite avant la publication de l’artefact. Ton propre déchiffrement confirme que tu disposes de la bonne clé de récupération. Conserver l’archive chiffrée en lieu sûr. Garder toute copie en clair hors des dossiers partagés ou synchronisés.
 
-## Ce qu’une réussite vérifie
+## Couverture et limites de récupération
 
-- Un instantané PostgreSQL commun au dump et à l’inventaire couvre `public`, `auth` et `storage`. Il préserve les comptes et identités et les métadonnées de buckets. Il ne couvre pas les schémas et extensions gérés hors de ce périmètre, ni la configuration de la plateforme.
-- Chaque objet Storage de cet inventaire est téléchargé et vérifié par taille et ETag. Un fichier manquant, modifié pendant l’export ou inaccessible arrête la copie. Prévoir une fenêtre de calme pour la prise de sauvegarde.
-- L’archive chiffrée reste sous `vsv-production/backups/<run>-<tentative>.tar` dans le bucket privé. Le workflow la retélécharge, compare son SHA-256, puis récupère les fichiers et vérifie chaque empreinte. Il ne dépose aucune archive dans les artefacts du dépôt public.
-- La restauration est un vrai `pg_restore` dans un conteneur PostgreSQL 17 sans réseau, avec comparaison des empreintes de toutes les tables inventoriées. Le dump contient les propriétaires et ACL, mais le test isolé les ignore. Les dépendances gérées incompatibles avec le conteneur font échouer le test. Les octets Storage sont récupérés comme fichiers et contrôlés, sans recréer de bucket hébergé.
-- Le JSON de configuration est recopié et relu avec la bonne empreinte. Le workflow ne réactive aucun fournisseur ni service externe et n’éprouve pas le contenu des références de coffre. Il reste à confirmer qu’elles permettent effectivement la reprise de la configuration officielle et des droits requis.
+- **Base et Auth** — Dump de `public`, `auth` et `storage`. La restauration PostgreSQL 17 est faite dans un conteneur sans réseau et compare les empreintes par table. Le dump contient les propriétaires et privilèges, que l’essai isolé n’applique pas. Les schémas gérés hors de ce périmètre ne sont pas exportés.
+- **Fichiers Storage** — Copie des octets de l’inventaire SQL, avec contrôle de taille et ETag à la lecture et SHA-256 à la récupération. Un objet non lisible, manquant ou modifié interrompt la sauvegarde. L’essai récupère les fichiers sur disque, sans recréer les buckets Supabase.
+- **Configuration** — Copie incluse dans l’archive et contrôlée par empreinte. La reconstruction des fournisseurs, des secrets référencés et des services externes reste une vérification distincte.
 
-Le résumé GitHub indique la référence privée et les contrôles effectués. Une exécution interrompue après téléversement peut laisser une archive privée **non vérifiée**. L’attestation de publication `VSV_PRODUCTION_BACKUP_RECEIPT` reste une étape séparée, uniquement après réussite réelle et validation de la couverture nécessaire. Aucune fusion n’est nécessaire pour ces opérations.
+Aucune attestation `VSV_PRODUCTION_BACKUP_RECEIPT` n’est créée par le workflow. L’attestation pourra être renseignée après une sauvegarde réelle réussie, le déchiffrement propriétaire et la vérification de la couverture requise.

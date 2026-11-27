@@ -1,4 +1,4 @@
-"""Read-only production export, encrypted destination and offline recovery rehearsal."""
+"""Read-only production export, offline recovery rehearsal and age encryption."""
 import contextlib
 import datetime
 import hashlib
@@ -12,9 +12,9 @@ import tarfile
 import tempfile
 import time
 import uuid
+from urllib.parse import quote
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-import boto3
-from botocore.config import Config
 import psycopg2
 from psycopg2 import sql
 
@@ -111,19 +111,34 @@ def safe_object_id(item):
     return hashlib.sha256(json.dumps([item["bucket"], item["name"]]).encode()).hexdigest()
 
 
-def copy_storage(root, inventory, source):
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def fetch_storage(item, opener, publishable, token):
+    bucket = quote(item["bucket"], safe="")
+    segments = item["name"].split("/")
+    require(all(segment not in ("", ".", "..") for segment in segments))
+    path = "/".join(quote(segment, safe="") for segment in segments)
+    url = f"https://{PROJECT}.supabase.co/storage/v1/object/authenticated/{bucket}/{path}"
+    request = Request(url, headers={
+        "apikey": publishable, "Authorization": f"Bearer {token}",
+        "If-Match": f'"{item["etag"].strip(chr(34))}"', "Accept-Encoding": "identity",
+    }, method="GET")
+    return opener.open(request, timeout=60)
+
+
+def copy_storage(root, inventory, fetch):
     (root / "objects").mkdir()
     for item in inventory:
         expected_tag = item["etag"]
         require(isinstance(expected_tag, str) and bool(expected_tag.strip('"')))
         target = root / "objects" / safe_object_id(item)
-        response = source.get_object(Bucket=item["bucket"], Key=item["name"],
-                                     IfMatch=f'"{expected_tag.strip(chr(34))}"')
-        with contextlib.closing(response["Body"]) as body:
-            require(response["ETag"].strip('"') == expected_tag.strip('"')
-                    and response["ContentLength"] == item["size"])
+        with contextlib.closing(fetch(item)) as response:
+            require(response.status == 200 and (response.headers.get("ETag") or "").strip('"') == expected_tag.strip('"'))
             with target.open("xb") as output:
-                shutil.copyfileobj(body, output)
+                shutil.copyfileobj(response, output)
         require(target.stat().st_size == item["size"])
         item["sha256"] = file_hash(target)
     write_json(root / "storage.json", inventory)
@@ -176,46 +191,60 @@ def verify_storage(root):
         require(path.stat().st_size == item["size"] and file_hash(path) == item["sha256"])
 
 
+def pack_archive(root, archive):
+    with tarfile.open(archive, "w") as tar:
+        for file in sorted(root.iterdir()):
+            tar.add(file, arcname=file.name)
+
+
+def encrypt_and_recover(work, archive, recipient):
+    # A disposable second identity allows the runner to test a round trip.
+    # The owner's identity stays on the owner's device.
+    identity = work / "rehearsal.agekey"
+    command(["age-keygen", "-o", str(identity)])
+    temporary_recipient = command(["age-keygen", "-y", str(identity)], capture=True).decode().strip()
+    pending = work / "vsv-production.tar.age"
+    command(["age", "-r", recipient, "-r", temporary_recipient, "-o", str(pending), str(archive)])
+    reread = work / "rehearsal.tar"
+    command(["age", "--decrypt", "-i", str(identity), "-o", str(reread), str(pending)])
+    identity.unlink()
+    require(file_hash(reread) == file_hash(archive))
+    archive.unlink()
+    recovered = work / "recovered"
+    recovered.mkdir()
+    with tarfile.open(reread) as tar:
+        tar.extractall(recovered, filter="data")
+    reread.unlink()
+    return pending, recovered
+
+
 def main():
-    with stage("coffre privé et configuration officielle"):
-        run_id = os.environ["GITHUB_RUN_ID"] + "-" + os.environ["GITHUB_RUN_ATTEMPT"]
-        require(bool(re.fullmatch(r"[0-9]+-[0-9]+", run_id)))
-        bucket = os.environ["VSV_BACKUP_BUCKET"]
-        owner = os.environ["VSV_BACKUP_AWS_ACCOUNT_ID"]
-        kms = os.environ["VSV_BACKUP_KMS_KEY_ARN"]
-        require(bool(re.fullmatch(r"[0-9]{12}", owner)))
-        require(bool(re.fullmatch(rf"arn:aws:kms:[a-z0-9-]+:{owner}:key/[a-f0-9-]+", kms)))
-        s3 = boto3.client("s3")
-        args = {"ExpectedBucketOwner": owner}
-        protection = s3.get_public_access_block(Bucket=bucket, **args)["PublicAccessBlockConfiguration"]
-        require(all(protection.get(name) is True for name in
-                    ("BlockPublicAcls", "IgnorePublicAcls", "BlockPublicPolicy", "RestrictPublicBuckets")))
-        config_key = os.environ["VSV_BACKUP_CONFIG_KEY"]
-        config_hash = os.environ["VSV_BACKUP_CONFIG_SHA256"]
-        require(config_key.startswith("vsv-production/configuration/"))
-        require(bool(re.fullmatch(r"[0-9a-f]{64}", config_hash)))
-        metadata = s3.head_object(Bucket=bucket, Key=config_key, **args)
-        require(metadata.get("ServerSideEncryption") == "aws:kms" and metadata.get("SSEKMSKeyId") == kms)
-        source = boto3.client("s3", endpoint_url=f"https://{PROJECT}.storage.supabase.co/storage/v1/s3",
-                              region_name=os.environ["VSV_BACKUP_STORAGE_REGION"],
-                              aws_access_key_id=PROJECT, aws_secret_access_key=os.environ["VSV_BACKUP_STORAGE_ANON_KEY"],
-                              aws_session_token=os.environ["VSV_BACKUP_STORAGE_SESSION_TOKEN"],
-                              config=Config(signature_version="s3v4", s3={"addressing_style": "path"}))
+    with stage("réglages de sauvegarde"):
+        recipient = os.environ["VSV_BACKUP_AGE_RECIPIENT"]
+        require(bool(re.fullmatch(r"age1[02-9ac-hj-np-z]{58}", recipient)))
+        # Check the recipient's checksum before opening a connection to production.
+        with open(os.devnull, "rb") as empty:
+            command(["age", "-r", recipient], stdin=empty)
+        publishable = os.environ["VSV_SUPABASE_PUBLISHABLE_KEY"]
+        require(bool(re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", publishable)))
+        token = os.environ["VSV_BACKUP_STORAGE_SESSION_TOKEN"]
+        require(bool(re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token)))
+        opener = build_opener(NoRedirect())
 
     with tempfile.TemporaryDirectory(prefix="vsv-private-", dir=os.environ["RUNNER_TEMP"]) as directory:
         work = Path(directory)
         export = work / "export"
         export.mkdir()
-        with stage("lecture de la configuration privée et contrôle de son empreinte"):
+        with stage("lecture de la configuration officielle fournie"):
             config = export / "configuration.json"
-            s3.download_file(bucket, config_key, str(config), ExtraArgs=args)
-            require(file_hash(config) == config_hash)
+            configuration = json.loads(os.environ.pop("VSV_BACKUP_CONFIGURATION_JSON"))
+            write_json(config, configuration)
             validate_config(config)
         with stage("instantané SQL en lecture seule des schémas public, auth et storage"):
             captured, inventory = export_database(export)
         with stage("copie et empreinte de chaque fichier Storage"):
-            copy_storage(export, inventory, source)
-        with stage("publication chiffrée uniquement dans le coffre privé et relecture intégrale"):
+            copy_storage(export, inventory, lambda item: fetch_storage(item, opener, publishable, token))
+        with stage("chiffrement age et vérification par déchiffrement local"):
             write_json(export / "manifest.json", {
                 "project": PROJECT, "capturedAt": captured, "tree": command(
                     ["git", "rev-parse", "HEAD^{tree}"], capture=True).decode().strip(),
@@ -223,25 +252,9 @@ def main():
                     "database.dump", "relations.json", "roles.json", "configuration.json", "storage.json")},
             })
             archive = work / "backup.tar"
-            with tarfile.open(archive, "w") as tar:
-                for file in sorted(export.iterdir()):
-                    tar.add(file, arcname=file.name)
-            digest = file_hash(archive)
-            object_key = f"vsv-production/backups/{run_id}.tar"
-            s3.upload_file(str(archive), bucket, object_key, ExtraArgs={
-                **args, "ServerSideEncryption": "aws:kms", "SSEKMSKeyId": kms, "Metadata": {"sha256": digest}})
-            metadata = s3.head_object(Bucket=bucket, Key=object_key, **args)
-            require(metadata.get("ServerSideEncryption") == "aws:kms" and metadata.get("SSEKMSKeyId") == kms
-                    and metadata.get("Metadata", {}).get("sha256") == digest)
-            reread = work / "reread.tar"
-            s3.download_file(bucket, object_key, str(reread), ExtraArgs=args)
-            require(file_hash(reread) == digest)
+            pack_archive(export, archive)
             shutil.rmtree(export)
-            archive.unlink()
-            recovered = work / "recovered"
-            recovered.mkdir()
-            with tarfile.open(reread) as tar:
-                tar.extractall(recovered, filter="data")
+            pending, recovered = encrypt_and_recover(work, archive, recipient)
             manifest = json.loads((recovered / "manifest.json").read_text())
             for name, sha in manifest["files"].items():
                 require(file_hash(recovered / name) == sha)
@@ -250,16 +263,22 @@ def main():
         with stage("récupération des octets Storage et lecture de la configuration archivée"):
             verify_storage(recovered)
             validate_config(recovered / "configuration.json")
+        with stage("mise à disposition du seul fichier chiffré"):
+            destination = Path(os.environ["RUNNER_TEMP"]) / "vsv-encrypted-backup"
+            destination.mkdir()
+            encrypted = destination / "vsv-production.tar.age"
+            pending.rename(encrypted)
         with SUMMARY.open("a", encoding="utf-8") as report:
-            report.write("## Sauvegarde privée VSV vérifiée\n\n"
-                         f"- Référence dans le coffre : {run_id}\n"
+            report.write("## Sauvegarde VSV chiffrée : contrôles du runner réussis\n\n"
                          f"- Capture : {captured}\n"
                          f"- Contrôles terminés : {utc_now()}\n"
-                         f"- SHA-256 du manifeste récupéré : {file_hash(recovered / 'manifest.json')}\n"
+                         f"- SHA-256 du fichier chiffré : `{file_hash(encrypted)}`\n"
+                         f"- SHA-256 du manifeste récupéré : `{file_hash(recovered / 'manifest.json')}`\n"
                          "- Base : restauration isolée de public, Auth et métadonnées Storage. Empreintes par table concordantes.\n"
-                         "- Storage : octets relus et contrôlés sur tout l’inventaire SQL.\n"
-                         "- Configuration fournie : intégrité et lisibilité vérifiées, services externes non réactivés.\n"
-                         "- Propriétaires et privilèges : conservés dans le dump, non appliqués à l’instance isolée.\n")
+                         "- Storage : octets récupérés et contrôlés sur tout l’inventaire SQL.\n"
+                         "- Configuration fournie : intégrité et lisibilité contrôlées. Les services externes restent inactifs.\n"
+                         "- Propriétaires et privilèges : conservés dans le dump, non appliqués à l’instance isolée.\n"
+                         "- Étape propriétaire : télécharger, comparer le SHA-256 et déchiffrer avec sa clé.\n")
 
 
 if __name__ == "__main__":
