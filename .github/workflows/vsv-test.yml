@@ -71,21 +71,39 @@ jobs:
           JS
           # Keep the private dump on the ephemeral runner, outside the build and artifacts.
           umask 077
-          if ! docker run --rm --network host -e VSV_TEST_DATABASE_URL -e PGSSLMODE=require postgres:17-alpine \
-            sh -ec 'pg_dump -Fc --schema=public --schema=auth --schema=storage --no-owner --no-privileges --dbname="$VSV_TEST_DATABASE_URL"' >"$RUNNER_TEMP/vsv-before.dump" 2>"$RUNNER_TEMP/vsv-dump.log"; then
-            if grep -qi 'server version mismatch' "$RUNNER_TEMP/vsv-dump.log"; then
-              echo 'Cause : version de PostgreSQL distante plus récente que pg_dump.'
-            elif grep -qi 'permission denied' "$RUNNER_TEMP/vsv-dump.log"; then
-              echo 'Cause : droits insuffisants sur les schémas de sauvegarde.'
-            elif grep -Eqi 'could not (connect|translate)|connection to server|password authentication failed' "$RUNNER_TEMP/vsv-dump.log"; then
-              echo 'Cause : connexion PostgreSQL TEST impossible depuis le conteneur.'
+          if ! server_version=$(PGSSLMODE=require psql -XAtq -v ON_ERROR_STOP=1 --dbname="$VSV_TEST_DATABASE_URL" \
+            -c 'show server_version_num' 2>"$RUNNER_TEMP/vsv-connection.log"); then
+            echo 'Connexion PostgreSQL TEST impossible. Migration arrêtée.'
+            exit 1
+          fi
+          [[ "$server_version" =~ ^[0-9]{6}$ ]]
+          client_major=$(pg_dump --version | sed -E 's/^pg_dump \(PostgreSQL\) ([0-9]+).*/\1/')
+          echo "PostgreSQL TEST : serveur majeur $((server_version / 10000)), client installé $client_major."
+          export PGSSLMODE=require
+          dump=(pg_dump)
+          if ((client_major < server_version / 10000)); then
+            dump=(docker run --rm --network host -e VSV_TEST_DATABASE_URL -e PGSSLMODE "postgres:$((server_version / 10000))-alpine"
+              sh -ec 'exec pg_dump --dbname="$VSV_TEST_DATABASE_URL" "$@"' sh)
+          else
+            dump+=("--dbname=$VSV_TEST_DATABASE_URL")
+          fi
+          if ! "${dump[@]}" -Fc --schema=public >"$RUNNER_TEMP/vsv-before.dump" 2>"$RUNNER_TEMP/vsv-dump.log"; then
+            if grep -Eqi 'permission denied|must be owner' "$RUNNER_TEMP/vsv-dump.log"; then
+              echo 'Cause : droits insuffisants sur le schéma applicatif.'
+            elif grep -Eqi 'could not (connect|translate)|connection to server|password authentication failed|tenant or user not found' "$RUNNER_TEMP/vsv-dump.log"; then
+              echo 'Cause : connexion du client pg_dump impossible.'
             elif grep -Eqi 'docker:|executable file not found' "$RUNNER_TEMP/vsv-dump.log"; then
               echo 'Cause : démarrage du client de sauvegarde impossible.'
             fi
             echo 'Sauvegarde SQL TEST en échec. Migration arrêtée.'
             exit 1
           fi
-          docker run --rm -i postgres:17-alpine pg_restore --list <"$RUNNER_TEMP/vsv-before.dump" >"$RUNNER_TEMP/vsv-dump.list"
+          if ((client_major < server_version / 10000)); then
+            docker run --rm -i "postgres:$((server_version / 10000))-alpine" pg_restore --list \
+              <"$RUNNER_TEMP/vsv-before.dump" >"$RUNNER_TEMP/vsv-dump.list"
+          else
+            pg_restore --list "$RUNNER_TEMP/vsv-before.dump" >"$RUNNER_TEMP/vsv-dump.list"
+          fi
           grep -q 'vsv_association_items' "$RUNNER_TEMP/vsv-dump.list"
           echo 'Catalogue de la sauvegarde SQL TEST vérifié.'
           if ! PGSSLMODE=require psql -X -q -v ON_ERROR_STOP=1 --dbname="$VSV_TEST_DATABASE_URL" \

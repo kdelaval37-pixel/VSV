@@ -4,7 +4,7 @@
 
 Le workflow GitHub Actions `.github/workflows/vsv-test.yml` utilise uniquement l’environnement **VSV-TEST** et la branche `feature/fonctions-associatives-votes`. Il exécute les tests Node, PostgreSQL et le parcours Chromium compilé, vérifie la cible Pages, sauvegarde la base TEST, applique la migration `202611270002_portal.sql`, publie `vsv-api` puis le site et contrôle sa version canonique.
 
-Le dump PostgreSQL du workflow est privé et temporaire. Le catalogue est vérifié avant toute migration. Il disparaît à la fin du runner et ne couvre pas les fichiers Storage. Le parcours de restauration automatisé porte sur la base locale fictive. Pour conserver un point de reprise durable, utiliser une sauvegarde séparée sous contrôle de l’équipe TEST, avec les fichiers Storage si nécessaire.
+Le dump PostgreSQL du workflow couvre le schéma applicatif public que la migration modifie. Il est privé et temporaire. Le catalogue est vérifié avant toute migration. Il disparaît à la fin du runner et ne couvre pas les fichiers Storage. Le parcours de restauration automatisé porte sur la base locale fictive. Pour conserver un point de reprise durable, utiliser une sauvegarde séparée sous contrôle de l’équipe TEST, avec les fichiers Storage si nécessaire.
 
 Le réglage de durée échouait sur la requête `UPDATE public.vsv_association_config SET publication_hours=…` de `vsv_association`. La clause `WHERE singleton=true` vise désormais la ligne de configuration. Le formulaire transmet aussi la durée qu’il a lue. Un changement concurrent exige une actualisation avant confirmation. Les scrutins déjà ouverts gardent leur échéance.
 
