@@ -8,6 +8,7 @@ import {serveShared} from '../helpers/shared-http.js';
 import {A,B,ADMIN,OUT} from '../helpers/shared-fixture.js';
 import {rpc,canEdit,query} from '../sql/local-postgres.mjs';
 import {navigate} from './navigation.mjs';
+import {notice} from '../../src/notices-model.js';
 
 const captures=process.env.VSV_ASSOCIATION_CAPTURES || '/tmp/vsv-association-captures';
 const env={...process.env,VSV_BUILD_TARGET:'test',
@@ -58,6 +59,56 @@ async function login(email,width=1366){
 async function portal(page){
   await navigate(page,'propositions');
   await page.getByRole('heading',{name:'Propositions',exact:true}).waitFor();
+}
+async function checkNoticeMail(page){
+  const recipient={...service.fixture.data.repositories.members[0],email:'membre-test@example.invalid'};
+  const documents=['convocations','invitations'].map(kind=>[kind,{
+    ...notice(kind),title:'Préparation fictive · '+kind,date:'2027-01-20',plannedSendDate:'2027-01-01',
+  }]);
+  const created=await service.fixture.call(ADMIN,{action:'mutate',id:crypto.randomUUID(),commands:[],changes:[
+    {table:'vsv_references',kind:'members',id:recipient.id,payload:recipient,expected:1,deleted:false},
+    ...documents.map(([kind,doc])=>({
+      table:'vsv_documents',kind,id:doc.id,payload:doc,expected:0,deleted:false,
+    })),
+  ]});
+  assert.equal(created.status,200);
+  let mailRequests=0;
+  await page.route(service.url+'/functions/v1/vsv-api',route=>{
+    const action=route.request().postDataJSON()?.action;
+    if(action==='mail-send'){
+      mailRequests++;
+      return route.fulfill({status:403,json:{message:'Envoi simulé interdit'}});
+    }
+    if(action==='connector-status')return route.fulfill({json:{
+      gmail:{configured:true,connected:true,sender:'boite-test@example.invalid',message:'Gmail simulé'},
+      paheko:{configured:false,message:'Paheko désactivé'},canSend:true,
+    }});
+    return route.continue();
+  });
+  await page.reload();
+  await page.locator('#shared-toolbar').waitFor();
+  for(const [kind,doc] of documents){
+    await navigate(page,kind);
+    await page.locator(`[data-open="${doc.id}"]`).click();
+    await page.getByRole('button',{name:'Envoyer aux adhérents',exact:true}).click();
+    const composer=page.getByRole('dialog',{name:'Envoyer aux adhérents'});
+    await composer.getByRole('button',{name:'Rechercher dans la liste'}).click();
+    await composer.locator('[data-check-option]').first().check();
+    await composer.getByRole('button',{name:'Valider la sélection'}).click();
+    await composer.getByText('Personne fictive — '+recipient.email,{exact:true}).waitFor();
+    const warning=composer.locator('[data-mail-warning]');
+    if(await warning.count())await warning.check();
+    await composer.getByRole('button',{name:'Vérifier l’aperçu avant envoi'}).click();
+    const preview=page.getByRole('dialog',{name:'Connexions et communication'});
+    await preview.getByText('Destinataires (messages individuels) : '+recipient.email,{exact:true}).waitFor();
+    await preview.getByText('Objet : '+doc.title,{exact:true}).waitFor();
+    const draft=service.fixture.data.hub.find(entry=>entry.sourceId===doc.id&&entry.type==='communication');
+    assert.equal(draft.members[0].email,recipient.email);
+    assert.equal(service.fixture.data[kind].find(entry=>entry.id===doc.id).actualSendDate,'');
+    await preview.getByRole('button',{name:'Fermer',exact:true}).click();
+  }
+  assert.equal(mailRequests,0);
+  console.log('Convocation et invitation compilées : sélection, aperçu et brouillon partagé, aucun envoi.');
 }
 async function checkVoteGeometry(page,theme){
   await page.emulateMedia({colorScheme:theme});
@@ -229,6 +280,7 @@ try{
   await technical.getByRole('button',{name:'Copies de travail',exact:true}).waitFor();
   await navigate(technical,'association');
   await technical.getByRole('button',{name:'Fichiers partagés',exact:true}).waitFor();
+  await checkNoticeMail(technical);
   await board.goto(base+'/?partage=1#vie-associative/'+draft.id);
   await board.getByRole('heading',{name:title,exact:true}).waitFor();
   assert.match(new URL(board.url()).hash,/^#propositions\//);
