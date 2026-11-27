@@ -22,6 +22,8 @@ Publications accueille la création et les propositions personnelles. Les retrai
 
 Les contrôles incluent les permissions et courses PostgreSQL, la restauration isolée et les parcours Chromium dans le paquet compilé. La migration a également été répétée sur l’ancien schéma avec des dossiers fictifs et une couleur institutionnelle existante. Livraison sur VSV-TEST uniquement.
 
+Après l’accord de publication, le candidat TEST `316a2c1b7a-537b51b297` a été intégré à `main` au commit `a4f43e3bbe948d39bce25a70b45fd0bb166360ce`. La restauration de contrôle de la sauvegarde officielle, la migration et le contrôle de conservation ont réussi. VSV officiel sert `a4f43e3bbe-2c86423be1` et pointe vers le projet Supabase officiel. L’API hébergée exige une connexion pour modifier une couleur, retirer une proposition ou exporter une sauvegarde. [Déploiement officiel](https://github.com/kdelaval37-pixel/VSV/actions/runs/46076127333) · [Sauvegarde pré-migration](https://github.com/kdelaval37-pixel/VSV/actions/runs/46076127333/artifacts/15235820619)
+
 - Autorisé : site https://vsv-test.pages.dev/ ; Supabase `grgvwyedfrxnwhgdqpoj`.
 - À préserver : https://vsv-byl.pages.dev/ ; Supabase `zbbxhhtqcyryabfftbvq`.
 - Aucun accès aux données réelles, import du CSV personnel, nettoyage, mail ou déploiement de production.
