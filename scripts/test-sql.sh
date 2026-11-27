@@ -22,6 +22,7 @@ docker exec -i "$container" psql -U postgres -v ON_ERROR_STOP=1 < tests/sql/hub.
 
 VSV_SQL_CONTAINER="$container" node tests/sql/concurrency.mjs
 VSV_SQL_CONTAINER="$container" node tests/sql/association.mjs
+VSV_SQL_CONTAINER="$container" node tests/sql/association-account.mjs
 # Rehearse the production wrapper against populated, disposable data.
 node --input-type=module -e "import {upgradeProductionSql} from './scripts/prepare-production.mjs';process.stdout.write(await upgradeProductionSql());" > "$upgrade"
 docker exec -i "$container" psql -U postgres -v ON_ERROR_STOP=1 < "$upgrade"
@@ -45,6 +46,9 @@ for database in postgres vsv_association_recovery; do
   'items',(select jsonb_agg(i order by id) from public.vsv_association_items i),
   'votes',(select jsonb_agg(b order by item,member) from public.vsv_association_ballots b),
   'reads',(select jsonb_agg(r order by actor,event) from public.vsv_association_read r),
+  'links',(select jsonb_agg(l order by actor) from public.vsv_association_links l),
+  'colors',(select jsonb_agg(c order by actor) from public.vsv_personal_appearance c),
+  'link_alerts',(select jsonb_agg(a order by actor) from public.vsv_association_link_alerts a),
   'terms',(select jsonb_agg(t order by id) from public.vsv_association_terms t),
   'files',(select jsonb_agg(f order by id) from public.vsv_association_files f));")
  if [[ "$database" == postgres ]]; then original_snapshot="$snapshot"; else [[ "$original_snapshot" == "$snapshot" ]]; fi

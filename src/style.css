@@ -66,3 +66,17 @@ body.auth-pending .menu-bar{display:none}
 @media print {
   .shared-page-tools { display: none !important; }
 }
+
+/* Documents preview the association’s identity independently of account appearance. */
+#app .document, dialog .document {
+  --header-color: var(--document-header-color, #285b4d);
+  --header-text: var(--document-header-text, #ffffff);
+  --primary: var(--document-primary, #285b4d);
+  --primary-text: var(--document-primary-text, #ffffff);
+  --primary-ink: var(--document-primary-ink, #285b4d);
+  --primary-hover: var(--document-primary-hover, #204a3f);
+  --primary-hover-text: var(--document-primary-hover-text, #ffffff);
+  --primary-pale: var(--document-primary-pale, #edf1e9);
+  --primary-border: var(--document-primary-border, #b9c5bd);
+  --primary-focus: var(--document-primary-focus, #285b4d);
+}

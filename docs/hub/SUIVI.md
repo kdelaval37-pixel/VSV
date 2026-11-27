@@ -12,6 +12,14 @@ Le code de livraison et le code actuellement servi sur TEST divergent. La public
 
 ## Cibles et limites
 
+### Correctifs de Publications, comptes et préférences
+
+Sur la branche `feature/fonctions-associatives-votes`, la migration additive `202611270004_association_account.sql` sépare la couleur de compte de la couleur institutionnelle et ajoute une liaison au premier chargement authentifié. La correspondance se fait sur le courriel confirmé et une seule fiche au statut actif. Les anomalies sont visibles pour l’administration technique. Les changements de courriel et de statut qui influent sur la liaison sont réservés à ce rôle. Les liaisons précédentes sont conservées.
+
+Publications accueille la création et les propositions personnelles. Les retraits restent dans l’historique autorisé. L’export des données associatives confidentielles est intégré à la sauvegarde dans Paramètres pour les administrateurs techniques. Les imports associatifs restent consultables comme archives. Les outils de reprise des copies de travail et les exports PDF sont maintenus.
+
+Les contrôles incluent les permissions et courses PostgreSQL, la restauration isolée et les parcours Chromium dans le paquet compilé. La migration a également été répétée sur l’ancien schéma avec des dossiers fictifs et une couleur institutionnelle existante. Livraison sur VSV-TEST uniquement.
+
 - Autorisé : site https://vsv-test.pages.dev/ ; Supabase `grgvwyedfrxnwhgdqpoj`.
 - À préserver : https://vsv-byl.pages.dev/ ; Supabase `zbbxhhtqcyryabfftbvq`.
 - Aucun accès aux données réelles, import du CSV personnel, nettoyage, mail ou déploiement de production.
