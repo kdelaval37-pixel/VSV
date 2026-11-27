@@ -61,7 +61,11 @@ export async function startShared(launch=()=>import('../app.js').then(m=>m.start
   tools.querySelector('#shared-files').hidden=!documents;
   tools.querySelector('#shared-refresh').hidden=!['home','settings','association','tasks','teams','agenda','communication','projects','convocations','invitations','pvs','meetings','reviews','stocks','shopping'].includes(page);
   if(Array.from(tools.children).every(el=>el.hidden)){tools.remove();return;}
-  if(tools.parentNode!==app)app.prepend(tools);
+  if(tools.parentNode!==app){
+    const heading=app.querySelector(':scope > .heading');
+    if(heading)heading.after(tools);
+    else app.prepend(tools);
+  }
  }
  window.addEventListener('vsv-page-controls',event=>queueMicrotask(()=>placeTools(event.detail.page)));
  syncRecoveryControls(store.pending?'Opération à vérifier':'');
