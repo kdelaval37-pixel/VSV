@@ -1,5 +1,6 @@
 import {shared} from './shared/runtime.js';
 import {themeStyle} from './theme.js';
+import {originalColor} from './references-model.js';
 import {documentView,esc} from './document.js';
 import {validate} from './model.js';
 import {meetingDocument} from './meeting-document.js';
@@ -12,11 +13,12 @@ export function pdfHtml(document,base,appearance=null){
   const content=kind==='pv'?pvDocument(document):kind==='meeting'?meetingDocument(document):documentView(document);
   return `<!doctype html><html lang="fr"><head><meta charset="utf-8"><base href="${esc(base)}"><title>${esc('VSV — '+(document.title||document.name))}</title><link rel="stylesheet" href="src/style.css"></head><body class="pdf-body"${appearance?` style="${themeStyle(appearance.headerColor)}"`: ""}>${content}</body></html>`;
 }
+const documentColor=()=>getComputedStyle(document.documentElement).getPropertyValue('--document-header-color').trim()||originalColor;
 export async function exportPdf(project){
-  const color=getComputedStyle(document.documentElement).getPropertyValue('--header-color').trim();const html=pdfHtml(project,new URL('.',location.href).href,color?{headerColor:color}:null);
+  const color=documentColor();const html=pdfHtml(project,new URL('.',location.href).href,color?{headerColor:color}:null);
   return printHtml(html);
 }
-export async function exportContentPdf(content,title='VSV'){const color=getComputedStyle(document.documentElement).getPropertyValue('--header-color').trim();return printHtml(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><base href="${esc(new URL('.',location.href).href)}"><title>${esc(title)}</title><link rel="stylesheet" href="src/style.css"></head><body class="pdf-body" style="${themeStyle(color)}">${content}</body></html>`);}
+export async function exportContentPdf(content,title='VSV'){const color=documentColor();return printHtml(`<!doctype html><html lang="fr"><head><meta charset="utf-8"><base href="${esc(new URL('.',location.href).href)}"><title>${esc(title)}</title><link rel="stylesheet" href="src/style.css"></head><body class="pdf-body" style="${themeStyle(color)}">${content}</body></html>`);}
 async function printHtml(html){if(shared()){const markers=[...new Set(html.match(/vsv-file:[a-f0-9]{64}\.(?:png|jpg|webp)/g)||[])];for(const marker of markers)html=html.replaceAll(marker,await shared().photo(marker));}
   const frame=document.createElement('iframe');
   frame.title='Document prêt pour export PDF';

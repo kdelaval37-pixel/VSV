@@ -36,6 +36,31 @@ test('association : un refus d’opération est distinct de la suspension de com
   assert.equal(suspended.body.code,undefined);
 });
 
+test('connexion et apparence : seul le compte authentifié peut lier ou changer sa préférence',async()=>{
+  const fixture=memoryServer(),links=[],colors=[];
+  fixture.db.linkVerifiedMember=async actor=>links.push(actor);
+  fixture.db.setPersonalColor=async(actor,color)=>colors.push([actor,color]);
+  assert.equal((await fixture.call(A,{action:'snapshot',linkMember:true,actor:B,email:'usurpation@example.invalid'})).status,200);
+  assert.deepEqual(links,[A]);
+  assert.equal((await fixture.call(A,{action:'personal-color',actor:B,color:'invalid'})).status,400);
+  assert.equal((await fixture.call(A,{action:'personal-color',actor:B,color:'#112233'})).status,200);
+  assert.equal((await fixture.call(A,{action:'personal-color',actor:B,color:null})).status,200);
+  assert.deepEqual(colors,[[A,'#112233'],[A,null]]);
+  fixture.users.get(A).active=false;
+  assert.equal((await fixture.call(A,{action:'snapshot',linkMember:true})).status,403);
+  assert.deepEqual(links,[A]);
+});
+
+test('le serveur refuse les sauvegardes associatives nominatives et l’ancien export partiel',async()=>{
+  const fixture=memoryServer();
+  fixture.db.association=async()=>({ballots:['secret']});
+  for(const op of ['backup','summary-backup']){
+    const result=await fixture.call(A,{action:'association',op});
+    assert.equal(result.status,403);
+    assert.equal(result.body.ballots,undefined);
+  }
+});
+
 test('invitations groupées : aperçu stable, suspension, doublons et résultat individuel',async()=>{
   const fixture=memoryServer();
   fixture.db.invitationAccounts=async()=>[{email:'suspendu@example.invalid',active:false}];

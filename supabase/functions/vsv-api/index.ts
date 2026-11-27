@@ -30,6 +30,8 @@ const db={
  canEditAg:(id:string)=>rpc('vsv_association_can_edit_ag',{p_actor:id}),
  associationActions:(id:string)=>rpc('vsv_association_actions',{p_actor:id}),
  association:(id:string,p:unknown)=>rpc('vsv_association',{p_actor:id,p}),
+ linkVerifiedMember:(id:string)=>rpc('vsv_link_verified_member',{p_actor:id}),
+ setPersonalColor:(id:string,color:string|null)=>rpc('vsv_set_personal_color',{p_actor:id,p_color:color}),
  snapshot:(id:string)=>rpc('vsv_snapshot',{p_actor:id}),
  migration:(id:string)=>first('vsv_migrations?id=eq.'+encodeURIComponent(id)),
  request:(id:string)=>first('vsv_requests?id=eq.'+encodeURIComponent(id)),

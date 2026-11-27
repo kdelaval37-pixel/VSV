@@ -1,6 +1,7 @@
 import {voteTimeRemaining,notificationCount,voteRestriction} from './association-presentation.js';
 import {filePayload} from './shared/files-ui.js';
 import {shared} from './shared/runtime.js';
+import {decodeBackup} from './backup.js';
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
@@ -15,11 +16,20 @@ const linksMarkup = value => value?.split(/\r?\n/).map(line => {
 }).join('<br>');
 const dateTime = value => new Date(value).toLocaleString('fr-FR');
 const today = () => new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Paris'});
-const approvedPublication=item=>item.kind==='publication'&&item.closed&&
+const approvedPublication=item=>item.kind==='publication'&&!item.withdrawn_at&&item.closed&&
   (['retained','published'].includes(item.disposition?.decision)||
     (item.disposition?.decision!=='rejected'&&item.tally?.outcome==='approved'));
 const titles={propositions:'Propositions',publications:'Publications',votes:'Votes',notifications:'Notifications',commissions:'Commissions et groupes','suivi-ca':'À traiter par le CA',fonctions:'Fonctions et réglages'};
 const outcomes = {approved:'Approuvé',refused:'Refusé',pending:'À décider'};
+const linkIssues = {
+  'email-unverified':'Aucune adresse confirmée par Supabase Auth.',
+  'email-missing':'Aucune adresse de connexion renseignée.',
+  'member-missing':'Aucune fiche active avec cette adresse.',
+  'shared-email':'Cette adresse correspond à plusieurs fiches actives.',
+  'already-linked':'La fiche correspondante est déjà liée à un autre compte.',
+  'linked-inactive':'La fiche déjà liée est archivée ou indisponible.',
+};
+const linkMethods={existing:'Liaison existante',manual:'Liaison manuelle','verified-email':'Courriel vérifié',invitation:'Invitation confirmée'};
 const voteLabels = {for:'Pour',against:'Contre'};
 const filters = {draft:'Brouillon',open:'Vote ouvert',waiting:'Réponse à transmettre',closed:'Vote clos',handled:'Traité'};
 const dispositions = {review:'À examiner',retained:'Publication retenue',rejected:'Publication non retenue',published:'Publiée manuellement'};
@@ -41,7 +51,7 @@ const download = (name,blob) => {
 };
 
 export function createAssociationModule({app,navigation,getRepositories,getData,openDocument,isActive}) {
-  let state, panel='mine', selected=null, revisionFrom=null, draftKind=null, generation=0, routePage='vie-associative', unsaved=false, voteView='open', countGeneration=0;
+  let state, panel='mine', selected=null, revisionFrom=null, draftKind=null, generation=0, routePage='vie-associative', unsaved=false, voteView='open', publicationView='approved', showWithdrawn=false, countGeneration=0;
   const api = payload => {
     const store=shared();
     if(!store)throw Error('Connectez-vous à VSV-TEST pour accéder aux fonctions associatives.');
@@ -85,13 +95,16 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
   }
 
   function detail(item) {
+    if(item.tombstone)return '<section class="association-card" data-proposal-detail><h2 tabindex="-1">Proposition retirée</h2></section>';
     const c=item.content;
+    const withdrawn=Boolean(item.withdrawn_at);
+    const editable=item.mine&&!item.opened_at&&!withdrawn;
     const files=item.files.map(file=>`<li>${button(escape(file.name),`data-file="${file.id}"`)}
       ${file.mime.startsWith('image/')?button('Aperçu photo',`data-image="${file.id}"`):''}
-      ${item.mine&&!item.opened_at?button('Retirer',`data-detach="${file.id}"`):''}</li>`).join('');
-    const deadline=item.deadline?`<p>${deadlineText(item)}</p>`:'';
+      ${editable?button('Retirer',`data-detach="${file.id}"`):''}</li>`).join('');
+    const deadline=item.deadline&&!withdrawn?`<p>${deadlineText(item)}</p>`:'';
     const canVote=item.opened_at&&!item.closed&&item.eligibleToVote;
-    const individual=item.opened_at&&!item.closed?`<section class="association-card"><h3>Vote individuel</h3>
+    const individual=item.opened_at&&!item.closed&&!withdrawn?`<section class="association-card"><h3>Vote individuel</h3>
       ${canVote?form('vote',
         `<fieldset class="vote-choices"><legend>Votre choix</legend>${Object.entries(voteLabels).map(([key,label])=>
           `<label><input type="radio" required name="choice" value="${key}" ${item.myVote?.choice===key?'checked':''}> ${label}</label>`).join('')}</fieldset>`+
@@ -112,32 +125,40 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       <p>Le texte peut permettre d’identifier son auteur.</p><ul>${item.refusals.map(r=>`<li>${escape(r)}</li>`).join('')}</ul></details>`:'';
     return `<section class="association-card" data-proposal-detail><h2 tabindex="-1">${escape(c.title)}</h2>
       ${authorLine(item)}
-      ${item.kind==='project'&&item.opened_at&&!response?'<p><strong>En cours de traitement</strong></p>':''}
+      ${withdrawn?`<p><strong>Proposition retirée</strong> · ${dateTime(item.withdrawn_at)}</p>
+        <p>${item.withdrawal_kind==='administrator'?'Retrait par l’administration technique':'Retrait par l’auteur'} · ${escape(item.withdrawn_reason)}</p>`:''}
+      ${!withdrawn&&item.kind==='project'&&item.opened_at&&!response?'<p><strong>En cours de traitement</strong></p>':''}
       <p class="association-text">${escape(c.description)}</p>
       ${[['But',c.goal],['Besoins',c.needs],['Notes',c.notes]].filter(([,v])=>v).map(([label,value])=>
         `<p class="association-text"><strong>${label}</strong> · ${escape(value)}</p>`).join('')}
       ${c.links?`<p class="association-text"><strong>Liens</strong> · ${linksMarkup(c.links)}</p>`:''}
-      ${item.mine&&!item.opened_at?itemEditor(item):''}
+      ${editable?itemEditor(item):''}
       ${files?`<ul>${files}</ul>`:''}
-      ${item.mine&&!item.opened_at?form('attach','<p>PNG, JPEG et WebP jusqu’à 225 Ko, PDF jusqu’à 5 Mio. Pour une vidéo, ajoutez un lien dans le brouillon.</p><label>Pièce jointe<input name="attachment" type="file" accept="image/png,image/jpeg,image/webp,application/pdf" required></label>','Joindre le fichier')+
+      ${editable?form('attach','<p>PNG, JPEG et WebP jusqu’à 225 Ko, PDF jusqu’à 5 Mio. Pour une vidéo, ajoutez un lien dans le brouillon.</p><label>Pièce jointe<input name="attachment" type="file" accept="image/png,image/jpeg,image/webp,application/pdf" required></label>','Joindre le fichier')+
         button(item.kind==='project'?'Soumettre au CA':'Ouvrir le vote', 'data-open-vote'):''}
-      ${item.kind==='publication'&&item.mine&&item.opened_at?button('Préparer une nouvelle version','data-version'):''}
+      ${!withdrawn&&routePage==='publications'&&item.kind==='publication'&&item.mine&&item.opened_at?button('Préparer une nouvelle version','data-version'):''}
+      ${routePage==='votes'&&item.kind==='publication'?button('Ouvrir dans Publications','data-publication-link'):''}
       ${deadline}${tally(item)}
       ${item.president_state==='ambiguous'?'<p>Présidence · À vérifier</p>':''}
       ${item.myVote?`<p>Votre vote · ${voteLabels[item.myVote.choice]}${item.myVote.reason?` · ${escape(item.myVote.reason)}`:''}</p>`:''}
       ${individual}
-      ${state.board&&item.kind==='project'&&item.opened_at&&!item.closed?`<details><summary>Clôture anticipée du scrutin</summary>
+      ${!withdrawn&&state.board&&item.kind==='project'&&item.opened_at&&!item.closed?`<details><summary>Clôture anticipée du scrutin</summary>
         ${form('close',field('reason','Motif de clôture anticipée','','text',true),'Clôturer par anticipation')}</details>`:''}
       ${treatment}${disposition}${publicationHistory}${refusalNotes}
-      ${state.board&&item.closed&&item.kind==='project'?'<h3>Réponse collective du CA</h3>'+form(response?'correct':'respond',
+      ${!withdrawn&&state.board&&item.closed&&item.kind==='project'?'<h3>Réponse collective du CA</h3>'+form(response?'correct':'respond',
         selectDecision({approved:'Approuver',refused:'Refuser'},response?.decision || item.tally.outcome)+
         area('message','Réponse commune',response?.message)+area('reason','Motif de la décision ou de la correction',response?.reason)+
         field('reference','Référence de la décision',response?.reference),response?'Envoyer une correction':'Valider et envoyer la réponse'):''}
       ${state.board&&response?.decision==='approved'?(item.operational_project?
-        button('Ouvrir la fiche projet','data-project'):button('Préparer la fiche projet','data-prepare')):''}
-      ${state.board&&item.closed&&item.kind==='publication'?form('disposition',selectDecision(dispositions,item.disposition?.decision)+
+        button('Ouvrir la fiche projet','data-project'):withdrawn?'':button('Préparer la fiche projet','data-prepare')):''}
+      ${!withdrawn&&state.board&&item.closed&&item.kind==='publication'?form('disposition',selectDecision(dispositions,item.disposition?.decision)+
         field('reason','Motif',item.disposition?.reason)+field('date','Date de publication',item.disposition?.date,'date')+
         field('link','Lien de publication',item.disposition?.link,'url'),'Enregistrer le suivi'):''}
+      ${!withdrawn&&(item.mine||state.admin)?`<details><summary>Retirer ou supprimer cette proposition</summary>
+        <p>Le dossier reste dans l’historique. Un projet opérationnel et une publication déjà diffusée restent en place.</p>
+        ${item.mine?form('withdraw',area('reason','Motif du retrait','',true),'Retirer ma proposition'):''}
+        ${state.admin?form('delete-proposal',area('reason','Motif de la suppression','',true),'Supprimer la proposition'):''}
+        </details>`:''}
       ${state.admin&&item.opened_at?`<details><summary>Diagnostic technique des bulletins</summary><p>Les choix sont confidentiels pour les autres comptes et les consultations techniques sont tracées.</p>
         ${form('diagnostic',field('reason','Motif de consultation','','text',true),'Consulter les bulletins')}</details>`:''}</section>`;
   }
@@ -186,15 +207,14 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
         · ${escape(t.reason)} ${escape(t.reference)} ${escape(t.removal_reason)} ${escape(t.removal_reference)}
         <small>Enregistré par ${escape(t.assigned_by)}${t.removed_by?' · Retiré par '+escape(t.removed_by):''}</small></li>`).join('')}</ul>`:'<p>Aucune fonction enregistrée.</p>'}</details>
       ${form('duration',`<label>Durée des nouveaux votes de publication (heures)<input type="number" min="1" max="8760" name="hours" value="${state.hours}" required></label>`,'Enregistrer la durée')}
-      ${state.admin?`<details><summary>Liaison explicite compte–adhérent</summary>
-        ${form('link',selection('account','Compte autorisé',state.accounts.filter(a=>!a.member).map(a=>option(a.id,a.email||a.id)).join(''))+
+      ${state.admin?`<details data-member-links><summary>Liaison compte–adhérent</summary>
+        ${form('link',selection('account','Compte autorisé',state.accounts.filter(a=>!a.member).map(a=>option(a.id,(a.email||a.id)+(a.linkState?' · '+linkIssues[a.linkState]:''))).join(''))+
           selection('member','Fiche adhérent',memberOptions()),'Associer le compte')}
-        <ul>${state.accounts.filter(a=>a.member).map(a=>`<li>${escape(a.email||a.id)} · ${escape(name(a.member))}
+        <ul>${state.accounts.filter(a=>a.member).map(a=>`<li>${escape(a.email||a.id)} · ${escape(name(a.member))} · ${escape(linkMethods[a.method]||'')} ${a.linkState?' · '+escape(linkIssues[a.linkState]):''}
           <details><summary>Corriger ce lien</summary>${form('relink',
             `<input type="hidden" name="account" value="${escape(a.id)}"><input type="hidden" name="previousMember" value="${escape(a.member)}">`+
             selection('member','Fiche adhérent correcte',memberOptions(a.member))+field('reason','Motif de correction','','text',true),
             'Corriger la liaison')}</details></li>`).join('')}</ul></details>
-        ${button('Exporter la sauvegarde technique','data-backup')}
         <details><summary>Ouvrir une sauvegarde comme archive</summary>
           <p>Le fichier reste consultable par l’administration technique. Les droits, votes, réponses et notifications actifs ne sont pas importés.</p>
           ${form('archive-backup','<label>Sauvegarde associative JSON<input type="file" name="archive" accept=".json,application/json" required></label>','Archiver la sauvegarde')}
@@ -203,30 +223,39 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
   }
 
   function render() {
-    let items=state.items.filter(item=>panel==='mine'?item.mine&&item.kind==='project':panel==='publications'?
-      approvedPublication(item):panel==='votes'?
-      (voteView==='mine'?Boolean(item.myVote):!item.closed&&item.opened_at&&item.eligibleToVote):panel==='queue'?
-        manager()&&item.opened_at&&(item.kind==='project'||item.closed):false);
+    let items=state.items.filter(item=>{
+      if(item.tombstone)return false;
+      if(showWithdrawn)return Boolean(item.withdrawn_at)&&(panel==='queue'?manager():
+        item.mine&&item.kind===(panel==='publications'?'publication':'project'));
+      if(item.withdrawn_at)return false;
+      if(panel==='mine')return item.mine&&item.kind==='project';
+      if(panel==='publications')return publicationView==='mine'?item.mine&&item.kind==='publication':approvedPublication(item);
+      if(panel==='votes')return voteView==='mine'?Boolean(item.myVote):!item.closed&&item.opened_at&&item.eligibleToVote;
+      return panel==='queue'&&manager()&&(state.admin||(item.opened_at&&(item.kind==='project'||item.closed)));
+    });
     if(panel==='queue')items=items.sort((a,b)=>Number(Boolean(a.response||a.disposition))-Number(Boolean(b.response||b.disposition)));
-    const current=state.items.find(i=>i.id===selected&&(panel!=='publications'||approvedPublication(i)));
+    const current=state.items.find(i=>i.id===selected);
     app.innerHTML=`<div class="heading"><h1>${titles[routePage]||'Portail associatif'}</h1>${button('Actualiser','data-reload')}</div>
-      <p>${state.member?'Adhérent · '+escape(name(state.member)):'Compte sans fiche d’adhérent liée. Demandez une liaison explicite à un administrateur technique pour proposer ou voter.'}
+      <p>${state.member?'Adhérent · '+escape(name(state.member)):'Compte sans fiche d’adhérent liée. '+escape(linkIssues[state.linkState]||'La liaison reste à vérifier.')+' Demandez une vérification à l’administration technique pour proposer ou voter.'}
         ${state.board?' · Membre du CA':''}${state.isPresident?' · Présidence':''}${state.admin?' · Administration technique':''}</p>
       <p data-assoc-message role="status"></p>
       ${['queue','manage'].includes(panel)&&!manager()?'<p>Accès réservé au CA et à l’administration technique.</p>':''}
       ${panel==='votes'?`<div class="actions">
         ${button('Votes en cours',`data-vote-view="open" aria-pressed="${voteView==='open'}"`)}
         ${button('Mes votes',`data-vote-view="mine" aria-pressed="${voteView==='mine'}"`)}
-        ${state.member?button('Proposer une publication','data-new="publication"'):''}
       </div>`:''}
-      ${panel==='votes'&&voteView==='open'&&state.items.some(i=>i.kind==='publication'&&i.mine&&!i.opened_at)?
-        `<h2>Brouillons de publication</h2><ul>${state.items.filter(i=>i.kind==='publication'&&i.mine&&!i.opened_at)
-          .map(i=>`<li>${button(escape(i.content.title),`data-item="${i.id}"`)}</li>`).join('')}</ul>`:''}
+      ${panel==='publications'?`<div class="actions">
+        ${state.member?button('Proposer une publication','data-new="publication"'):''}
+        ${button('Publications validées',`data-publication-view="approved" aria-pressed="${!showWithdrawn&&publicationView==='approved'}"`)}
+        ${button('Mes propositions',`data-publication-view="mine" aria-pressed="${!showWithdrawn&&publicationView==='mine'}"`)}
+      </div>`:''}
+      ${(panel==='mine'||panel==='queue'&&manager()||panel==='publications'&&publicationView==='mine')?
+        button(showWithdrawn?'Revenir aux dossiers courants':'Propositions retirées','data-withdrawn-view'):''}
       ${panel==='manage'&&manager()?management():''}${panel==='groups'?groups():''}
       ${panel==='notifications'?`<h2>Actions à traiter</h2><ul>${(state.actions||[]).map(a=>`<li>${button(escape(a.title),
         a.kind==='task'?`data-task="${escape(a.id)}"`:`data-item="${escape(a.id)}"`)} · ${a.kind==='task'?'Tâche':'Vote à donner'}</li>`).join('')||'<li>Aucune action à traiter.</li>'}</ul>
       <h2>Informations</h2><ul>${state.notifications.map(n=>`<li>${n.priority?'<strong>Priorité</strong> · ':''}
-        ${button(escape(n.label),`data-item="${n.item||''}" data-assignment="${n.group||''}"`)}${button(n.read?'Marquer non lue':'Marquer lue',
+        ${n.linkIssue?button(escape(n.label),'data-link-notice')+' · '+escape(linkIssues[n.linkIssue]):button(escape(n.label),`data-item="${n.item||''}" data-assignment="${n.group||''}"`)}${button(n.read?'Marquer non lue':'Marquer lue',
         `data-event="${n.key}" data-event-item="${n.item||''}" data-read="${n.read}"`)}
       </li>`).join('')||'<li>Aucune notification.</li>'}</ul>`:''}
       ${draftKind?itemEditor():current?detail(current):''}
@@ -234,12 +263,11 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
         ${state.member&&panel==='mine'?button('Proposer un projet','data-new="project"'):''}
         <label>Rechercher <input data-assoc-search type="search"></label>
         ${selection('associationStatus','Filtrer par état',option('','Tous les états')+Object.entries(filters).map(([k,v])=>option(k,v)).join(''))}</div>
-        <ul data-assoc-items>${items.map(i=>`<li data-title="${escape(i.content.title)}" data-status="${i.response||i.disposition?'handled':i.closed?
+        <ul data-assoc-items>${items.map(i=>`<li data-title="${escape(i.content.title)}" data-status="${i.withdrawn_at?'':i.response||i.disposition?'handled':i.closed?
           (i.kind==='project'?'waiting':'closed'):i.opened_at?'open':'draft'}">${button(escape(i.content.title),`data-item="${i.id}"`)}
-          ${i.response?outcomes[i.response.decision]:i.closed?
+          ${i.withdrawn_at?'Proposition retirée':i.response?outcomes[i.response.decision]:i.closed?
             (i.kind==='project'?'Réponse à transmettre':outcomes[i.tally.outcome]+(i.tally.voters===0?' · Aucun vote':'')):
-            i.opened_at?'Vote ouvert':'Brouillon'}${panel==='publications'?' · '+(i.disposition?.decision==='published'?'Publiée':'À publier'):i.disposition?' · '+dispositions[i.disposition.decision]:''}${panel==='votes'&&i.myVote?' · Votre choix : '+voteLabels[i.myVote.choice]:''}${authorLine(i)}${i.deadline?`<small>${deadlineText(i)}</small>`:''}</li>`).join('')||'<li>Aucun dossier dans cette vue.</li>'}</ul>`:''}
-      <p>${button('Exporter mes dossiers accessibles','data-summary-backup')}</p>`;
+            i.opened_at?'Vote ouvert':'Brouillon'}${panel==='publications'&&approvedPublication(i)?' · '+(i.disposition?.decision==='published'?'Publiée':'À publier'):i.disposition?' · '+dispositions[i.disposition.decision]:''}${panel==='votes'&&i.myVote?' · Votre choix : '+voteLabels[i.myVote.choice]:''}${authorLine(i)}${i.deadline&&!i.withdrawn_at?`<small>${deadlineText(i)}</small>`:''}</li>`).join('')||'<li>Aucun dossier dans cette vue.</li>'}</ul>`:''}`;
     const ballot=app.querySelector('[data-assoc-form="vote"]');
     if(ballot?.elements.reason){
       const updateReason=()=>{ballot.elements.reason.required=ballot.elements.choice.value==='against';};
@@ -325,7 +353,8 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       if(op==='archive-backup'){
         const file=values.archive;
         if(file.size>20_000_000)throw Error('Archive trop volumineuse pour l’interface. Utilisez une sauvegarde PostgreSQL isolée.');
-        input={op,archive:JSON.parse(await file.text())};
+        const text=await file.text(), parsed=JSON.parse(text);
+        input={op,archive:parsed.format==='vsv-documents'?decodeBackup(text).associationArchive:parsed};
       }
       if(op==='duration')input.expectedHours=state.hours;
       if(op==='correct')input.expected=item.response.at;
@@ -333,7 +362,11 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       if(op==='close'&&!confirm('Clôturer maintenant prive les autres membres du CA du temps restant. Confirmer ?'))return;
       if(['respond','correct'].includes(op)&&!confirm(values.decision==='refused'?
         'Confirmez-vous que cette réponse exprime la position retenue par le CA ?':'Rendre cette réponse disponible à l’auteur ?'))return;
-      if(['close','respond','correct'].includes(op))input.confirmed=true;
+      if(['withdraw','delete-proposal'].includes(op)){
+        if(!confirm('Confirmer le retrait de la proposition et l’arrêt de tout vote ? Le dossier sera conservé dans l’historique.'))return;
+        input.version=item.version;
+      }
+      if(['close','respond','correct','withdraw','delete-proposal'].includes(op))input.confirmed=true;
       const result=await command(input,f);
       if(!isActive())return;
       unsaved=false;
@@ -343,7 +376,10 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
         f.after(output);
         return;
       }
-      if(op==='draft'){selected=input.item;draftKind=null;revisionFrom=null;}
+      if(op==='draft'){
+        selected=input.item;draftKind=null;revisionFrom=null;
+        history.replaceState(null,'','#'+routePage+'/'+selected);
+      }
       await load();
       app.querySelector('[data-assoc-message]').textContent=op==='vote'?'Vote enregistré sur le serveur.':'Enregistré sur le serveur.';
     });
@@ -356,31 +392,37 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     const item=state.items.find(i=>i.id===selected);
     if(d.task){openDocument('hub',d.task);return;}
     if(d.voteView){if(!leave())return;voteView=d.voteView;selected=null;draftKind=null;render();return;}
-    if(d.new){if(!leave())return;selected=null;draftKind=d.new;revisionFrom=null;render();return;}
+    if(d.publicationView||'withdrawnView' in d){
+      if(!leave())return;
+      showWithdrawn=d.publicationView?false:!showWithdrawn;
+      if(d.publicationView)publicationView=d.publicationView;
+      selected=null;draftKind=null;revisionFrom=null;
+      history.replaceState(null,'','#'+routePage);render();return;
+    }
+    if(d.new){
+      if(!leave())return;
+      showWithdrawn=false;
+      if(d.new==='publication')publicationView='mine';
+      selected=null;draftKind=d.new;revisionFrom=null;
+      history.replaceState(null,'','#'+routePage);render();return;
+    }
+    if('publicationLink' in d){if(leave())open(item.id,'publications');return;}
+    if('linkNotice' in d){
+      if(leave())open(null,'fonctions').then(()=>{
+        const links=app.querySelector('[data-member-links]');
+        if(links){links.open=true;links.scrollIntoView();}
+      });
+      return;
+    }
     if(d.assignment){if(!leave())return;open(null,'commissions').then(()=>app.querySelector(`[data-group-card="${d.assignment}"]`)?.scrollIntoView());return;}
     if(d.item){if(!leave())return;selected=d.item;draftKind=null;revisionFrom=null;history.replaceState(null,'','#'+routePage+'/'+selected);render();app.querySelector('[data-proposal-detail] h2')?.focus();return;}
-    if('version' in d){revisionFrom=item;selected=null;draftKind='publication';render();return;}
+    if('version' in d){if(!leave())return;showWithdrawn=false;publicationView='mine';revisionFrom=item;selected=null;draftKind='publication';render();return;}
     if('project' in d){openDocument('projects',item.operational_project);return;}
     if('reload' in d){if(!leave())return;perform(target,load);return;}
     if(d.archive){
       perform(target,async()=>{
         const data=await api({op:'archive-download',fingerprint:d.archive});
         download('vsv-association-archive-confidentielle.json',new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-      });
-      return;
-    }
-    if('summaryBackup' in d){
-      perform(target,async()=>{
-        const data=await api({op:'summary-backup'});
-        download('vsv-association-dossiers.json',new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
-      });
-      return;
-    }
-    if('backup' in d){
-      perform(target,async()=>{
-        if(!confirm('Télécharger une sauvegarde confidentielle contenant les bulletins nominatifs ?'))return;
-        const data=await api({op:'backup'});
-        download('vsv-association-confidentiel.json',new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
       });
       return;
     }
@@ -414,7 +456,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
 
   async function open(id=null,page='vie-associative') {
     routePage=page;panel={propositions:'mine',publications:'publications',votes:'votes',notifications:'notifications',commissions:'groups','suivi-ca':'queue',fonctions:'manage'}[page]||'mine';
-    voteView='open';unsaved=false;
+    voteView='open';publicationView='approved';showWithdrawn=false;unsaved=false;
     navigation(page);
     selected=id;draftKind=null;revisionFrom=null;
     if(id)history.replaceState(null,'','#'+page+'/'+encodeURIComponent(id));
@@ -440,15 +482,26 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
   async function refreshCount(){
     const generation=++countGeneration;
     try{
-      const onList=isActive()&&routePage==='notifications'&&!unsaved&&selected===null;
-      const data=await api({op:'notifications'});
+      const page=routePage;
+      const canRefreshList=()=>isActive()&&routePage===page&&
+        ['mine','publications','votes','queue','notifications'].includes(panel)&&!unsaved&&!draftKind&&selected===null;
+      const onList=canRefreshList();
+      const data=await api({op:onList?'list':'notifications'});
       if(generation!==countGeneration)return;
       updateIndicators(data);
-      if(onList&&isActive()&&routePage==='notifications'&&!unsaved&&selected===null&&
-        JSON.stringify([state?.actions,state?.notifications])!==JSON.stringify([data.actions,data.notifications])){
+      const relevant=s=>page==='notifications'?[s?.actions,s?.notifications]:s?.items;
+      if(onList&&canRefreshList()&&JSON.stringify(relevant(state))!==JSON.stringify(relevant(data))){
         const active=app.contains(document.activeElement)?document.activeElement:null;
-        state={...state,...data};
+        const searchValue=app.querySelector('[data-assoc-search]')?.value;
+        const filterValue=app.querySelector('[name=associationStatus]')?.value;
+        state=data;
         render();
+        const search=app.querySelector('[data-assoc-search]'),filter=app.querySelector('[name=associationStatus]');
+        if(search&&filter){
+          search.value=searchValue||'';
+          filter.value=filterValue||'';
+          search.dispatchEvent(new Event('input'));
+        }
         if(active instanceof HTMLButtonElement){
           const identity=JSON.stringify(active.dataset);
           [...app.querySelectorAll('button')].find(button=>JSON.stringify(button.dataset)===identity)?.focus({preventScroll:true});

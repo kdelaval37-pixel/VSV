@@ -9,7 +9,7 @@ const snap=await fixtureServer.db.snapshot(A),data=materialize(snap.rows),checko
 // Deux imports CSV doivent être recalculés après le verrou global, sans seconde série.
 const csvArgs={rows:[['id','nom complet','courriel'],['0007','Adhérent CSV fictif','csv@example.invalid']],mapping:{externalId:0,fullName:1,email:2},decisions:{},file:'fictif.csv',observed:[]};
 const memberRequest=()=>request('importMembers',csvArgs);
-const [imA,imB]=await Promise.all([fixtureServer.call(A,memberRequest()),fixtureServer.call(B,memberRequest())]);
+const [imA,imB]=await Promise.all([fixtureServer.call(ADMIN,memberRequest()),fixtureServer.call(ADMIN,memberRequest())]);
 assert.equal(imA.status,200,JSON.stringify(imA.body));assert.equal(imB.status,200,JSON.stringify(imB.body));
 assert.equal(imA.body.result.created+imB.body.result.created,1);assert.equal(imA.body.result.unchanged+imB.body.result.unchanged,1);
 const members=materialize((await fixtureServer.db.snapshot(A)).rows).repositories.members.filter(m=>m.externalId==='0007');assert.equal(members.length,1);
@@ -29,4 +29,4 @@ const old=structuredClone(clean);old.repositories.members.push(removed);const ba
 const afterTomb=(await fixtureServer.db.snapshot(A)).rows.find(r=>r.id===removed.id&&r.kind==='members');assert.deepEqual(afterTomb,beforeTomb);
 console.log('PostgreSQL réel : imports membres concurrents, unicité Paheko (archives/espaces), anciennes sauvegardes et tombstones préservés OK');
 
-const changedArgs=structuredClone(csvArgs);changedArgs.rows[1][2]='actualise@example.invalid';changedArgs.observed=[canonical];const changed=await fixtureServer.call(A,request('importMembers',changedArgs));assert.equal(changed.status,200,JSON.stringify(changed.body));assert.equal(changed.body.result.updated,1);assert.deepEqual((await fixtureServer.db.snapshot(A)).rows.find(r=>r.id===removed.id&&r.kind==='members'),beforeTomb);assert.equal(await query("select public.vsv_paheko_id('v0007v');"),'v0007v');console.log('Mise à jour canonique malgré tombstones historiques et normalisation exacte du texte : OK');
+const changedArgs=structuredClone(csvArgs);changedArgs.rows[1][2]='actualise@example.invalid';changedArgs.observed=[canonical];const changed=await fixtureServer.call(ADMIN,request('importMembers',changedArgs));assert.equal(changed.status,200,JSON.stringify(changed.body));assert.equal(changed.body.result.updated,1);assert.deepEqual((await fixtureServer.db.snapshot(A)).rows.find(r=>r.id===removed.id&&r.kind==='members'),beforeTomb);assert.equal(await query("select public.vsv_paheko_id('v0007v');"),'v0007v');console.log('Mise à jour canonique malgré tombstones historiques et normalisation exacte du texte : OK');

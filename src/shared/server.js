@@ -32,8 +32,15 @@ export function createApi({db,auth,storage,connectors,publicInvites,origins=[all
  }
  const token=req.headers.get('Authorization')?.replace(/^Bearer /,'');if(!token) return answer(401,{message:'Connexion requise.'});const user=await auth.user(token);if(!user?.id)return answer(401,{message:'Session expirée. Reconnectez-vous.'});let access=await db.access(user.id);if(!access&&db.acceptPublicInvite&&await db.acceptPublicInvite(user.id))access=await db.access(user.id);if(!access?.active)return answer(403,{message:access?'Votre accès VSV est suspendu.':'Ce compte ne possède pas d’accès VSV.'});const admin=()=>{if(!access.technical_admin)throw Object.assign(Error('Administration technique requise.'),{status:403});};
  let skippedPersonal=0;const rawSnapshot=db.snapshot.bind(db);const snapshotFor=async()=>{const s=await rawSnapshot(user.id);return {...s,rows:s.rows.filter(r=>!(r.kind==='hub'&&r.payload?.type==='personal'&&r.id!=='prefs_'+user.id)&&!(r.kind==='hub'&&r.payload?.visibility==='administrateurs'&&!access.technical_admin))};};
+ if(action==='personal-color'){
+  if(p.color!==null&&(typeof p.color!=='string'||!/^#[0-9a-f]{6}$/i.test(p.color)))throw Error('Couleur hexadécimale invalide.');
+  await db.setPersonalColor(user.id,p.color);
+  return answer(200,await snapshotFor());
+ }
  if(action==='association'){
   const {action:_,...input}=p;
+  if(input.op==='summary-backup')return answer(403,{message:'Utilisez la sauvegarde dans Paramètres.'});
+  if(input.op==='backup')admin();
   if(input.op==='attach'){
    if(typeof input.base64!=='string'||input.base64.length>6990508)throw Error('Fichier trop volumineux.');
    const bytes=Uint8Array.from(atob(input.base64),c=>c.charCodeAt(0));
@@ -69,7 +76,10 @@ export function createApi({db,auth,storage,connectors,publicInvites,origins=[all
   if(db.canEditAg&&(!response||(response.source_kind==='convocations'&&!await db.canEditAg(user.id))))throw Object.assign(Error('Accès à la gestion des réponses refusé.'),{status:403,forbidden:true});
   await db.rsvpRevoke(p.id);return answer(200,{ok:true});
  }
- if(action==='snapshot')return answer(200,{...await snapshotFor(),access:{...access,canEditAg:db.canEditAg?await db.canEditAg(user.id):undefined}});
+ if(action==='snapshot'){
+  if(p.linkMember===true&&db.linkVerifiedMember)await db.linkVerifiedMember(user.id);
+  return answer(200,{...await snapshotFor(),access:{...access,canEditAg:db.canEditAg?await db.canEditAg(user.id):undefined}});
+ }
  if(action==='status'){const r=await db.request(p.id);if(r&&r.actor!==user.id)throw Object.assign(Error('Opération d’un autre compte.'),{status:403});return answer(200,{known:!!r,result:r?.result});}
  if(action==='connector-status')return answer(200,{...(await connectors?.status()||{gmail:{configured:false,message:'Non configuré'},paheko:{configured:false,message:'Non configuré'}}),canSend:!!(access.technical_admin||access.can_send_mail)});
  if(action==='paheko-preview'){admin();if(!connectors)throw Error('Connecteur non configuré.');return answer(200,await connectors.previewPaheko());}

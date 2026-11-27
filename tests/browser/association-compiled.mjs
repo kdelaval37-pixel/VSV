@@ -6,7 +6,7 @@ import {extname,resolve} from 'node:path';
 import {chromium} from 'playwright';
 import {serveShared} from '../helpers/shared-http.js';
 import {A,B,ADMIN,OUT} from '../helpers/shared-fixture.js';
-import {rpc,canEdit,query} from '../sql/local-postgres.mjs';
+import {rpc,canEdit,query,sqlString} from '../sql/local-postgres.mjs';
 import {navigate} from './navigation.mjs';
 import {notice} from '../../src/notices-model.js';
 
@@ -31,12 +31,24 @@ const server=http.createServer(async(req,res)=>{
 await new Promise(done=>server.listen(0,'127.0.0.1',done));
 const base='http://127.0.0.1:'+server.address().port;
 process.env.VSV_TEST_URL=base;
+const autoActor=crypto.randomUUID();
+await query(`insert into auth.users(id,email,email_confirmed_at) values('${autoActor}','auto-browser@example.invalid',now());
+  insert into public.vsv_access(user_id,email) values('${autoActor}','auto-browser@example.invalid');
+  insert into public.vsv_references(kind,id,payload) values('members','auto-browser',
+    '{"email":" AUTO-BROWSER@example.invalid ","activity":"active","category":"Bureau"}');`);
 const service=await serveShared({port:0,configure(fixture,users){
   users.set('dual@example.invalid',OUT);
+  users.set('auto-browser@example.invalid',autoActor);
   fixture.users.set(OUT,{user_id:OUT,technical_admin:true,active:true});
+  fixture.users.set(autoActor,{user_id:autoActor,technical_admin:false,active:true});
   fixture.db.canEditAg=canEdit;
   fixture.db.associationActions=async actor=>JSON.parse(await query(`select public.vsv_association_actions('${actor}')`));
   fixture.db.association=async(actor,input)=>rpc(actor,input);
+  fixture.db.linkVerifiedMember=actor=>query(`select public.vsv_link_verified_member('${actor}')`);
+  fixture.db.setPersonalColor=(actor,color)=>query(`select public.vsv_set_personal_color('${actor}',${color===null?'null':sqlString(color)})`);
+  const snapshot=fixture.db.snapshot;
+  fixture.db.snapshot=async actor=>({...await snapshot(actor),
+    personalColor:(await query(`select color from public.vsv_personal_appearance where actor='${actor}'`))||null});
 }});
 const browser=await chromium.launch({headless:true,executablePath:process.env.VSV_BROWSER_EXECUTABLE||'/usr/bin/chromium',args:['--no-sandbox']});
 const errors=[];
@@ -59,6 +71,15 @@ async function login(email,width=1366){
 async function portal(page){
   await navigate(page,'propositions');
   await page.getByRole('heading',{name:'Propositions',exact:true}).waitFor();
+}
+const appearanceColor=page=>page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--header-color'));
+const documentColor=page=>page.evaluate(()=>getComputedStyle(document.documentElement).getPropertyValue('--document-header-color'));
+async function selectColor(page,color,theme){
+  await navigate(page,'settings');
+  await page.locator('#appearance-theme').selectOption(theme);
+  await page.locator('#header-hex').fill(color);
+  await page.getByText('Couleur enregistrée sur le serveur.',{exact:true}).waitFor();
+  assert.equal(await appearanceColor(page),color);
 }
 async function checkNoticeMail(page){
   const recipient={...service.fixture.data.repositories.members[0],email:'membre-test@example.invalid'};
@@ -90,6 +111,24 @@ async function checkNoticeMail(page){
   for(const [kind,doc] of documents){
     await navigate(page,kind);
     await page.locator(`[data-open="${doc.id}"]`).click();
+    if(kind==='invitations'){
+      // Keep the real generated iframe and intercept only the operating-system print action.
+      await page.evaluate(()=>{
+        const descriptor=Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype,'contentWindow');
+        Object.defineProperty(HTMLIFrameElement.prototype,'contentWindow',{...descriptor,get(){
+          const frame=descriptor.get.call(this);
+          if(this.title==='Document prêt pour export PDF')frame.print=()=>{};
+          return frame;
+        }});
+      });
+      await page.locator('#notice-pdf').click();
+      const pdf=page.frameLocator('iframe[title="Document prêt pour export PDF"]');
+      await pdf.locator('.notice-document').waitFor();
+      const pdfColor=await pdf.locator('.pdf-body').evaluate(el=>el.style.getPropertyValue('--header-color'));
+      assert.equal(pdfColor,await documentColor(page));
+      assert.notEqual(pdfColor,await appearanceColor(page));
+      await page.locator('iframe[title="Document prêt pour export PDF"]').evaluate(el=>el.remove());
+    }
     await page.getByRole('button',{name:'Envoyer aux adhérents',exact:true}).click();
     const composer=page.getByRole('dialog',{name:'Envoyer aux adhérents'});
     await composer.getByRole('button',{name:'Rechercher dans la liste'}).click();
@@ -144,6 +183,11 @@ const recorded=async(actor,title)=>(await rpc(actor,{op:'list'})).items.find(i=>
 try{
   await mkdir(captures,{recursive:true});
   const member=await login('a@example.invalid',390);
+  const automatic=await login('auto-browser@example.invalid');
+  await portal(automatic);
+  assert.equal((await rpc(autoActor,{op:'profile'})).member,'auto-browser');
+  assert.equal((await rpc(autoActor,{op:'profile'})).board,false);
+  await automatic.context().close();
   await navigate(member,'convocations');
   assert.equal(await member.locator('#notice-new').isVisible(),false);
   await navigate(member,'pvs');
@@ -241,7 +285,7 @@ try{
   await member.getByRole('heading',{name:'Propositions',exact:true}).waitFor();
   await navigate(member,'publications');
   await member.getByRole('heading',{name:'Publications',exact:true}).waitFor();
-  await navigate(member,'votes');
+  await navigate(member,'publications');
   await member.getByRole('button',{name:'Proposer une publication',exact:true}).click();
   const publication='Publication Facebook fictive';
   await member.getByLabel('Titre interne').fill(publication);
@@ -249,6 +293,11 @@ try{
   await member.getByLabel('Liens (un par ligne)').fill('https://example.invalid/video');
   await member.getByRole('button',{name:'Enregistrer le brouillon'}).click();
   await member.getByRole('button',{name:'Ouvrir le vote',exact:true}).click();
+  await member.getByRole('button',{name:'Mes propositions',exact:true}).click();
+  await member.locator('[data-assoc-items]').getByRole('button',{name:publication,exact:true}).waitFor();
+  await navigate(member,'votes');
+  assert.equal(await member.getByRole('button',{name:'Proposer une publication',exact:true}).count(),0);
+  await member.locator('[data-assoc-items]').getByRole('button',{name:publication,exact:true}).click();
   await checkVoteGeometry(member,'dark');
   await member.getByRole('radio',{name:'Pour',exact:true}).check();
   await member.getByRole('button',{name:'Enregistrer mon vote'}).click();
@@ -280,7 +329,35 @@ try{
   await technical.getByRole('button',{name:'Copies de travail',exact:true}).waitFor();
   await navigate(technical,'association');
   await technical.getByRole('button',{name:'Fichiers partagés',exact:true}).waitFor();
+  await selectColor(member,'#12375c','dark');
+  await selectColor(technical,'#95303d','light');
+  assert.equal(await appearanceColor(member),'#12375c');
+  assert.equal(await documentColor(member),await documentColor(technical));
+  assert.equal(await member.locator('#settings-export').count(),0);
+  await member.reload();
+  await member.locator('#header-hex').waitFor();
+  assert.equal(await appearanceColor(member),'#12375c');
+  const secondDevice=await login('a@example.invalid');
+  assert.equal(await appearanceColor(secondDevice),'#12375c');
+  await secondDevice.context().close();
   await checkNoticeMail(technical);
+  await navigate(member,'publications');
+  assert.equal(await member.getByRole('button',{name:'Exporter mes dossiers accessibles'}).count(),0);
+  await member.locator('[data-assoc-items]').getByRole('button',{name:publication,exact:true}).click();
+  await member.getByText('Retirer ou supprimer cette proposition',{exact:true}).click();
+  await member.getByLabel('Motif du retrait').fill('Retrait fictif après publication');
+  await member.getByRole('button',{name:'Retirer ma proposition'}).click();
+  await member.getByText('Proposition retirée',{exact:true}).waitFor();
+  assert.equal((await recorded(A,publication)).tally.voters,1);
+  await member.reload();
+  await member.getByText('Proposition retirée',{exact:true}).waitFor();
+  assert.equal(await member.locator('[data-assoc-items]').getByRole('button',{name:publication,exact:true}).count(),0);
+  await navigate(technical,'settings');
+  const backupDownload=technical.waitForEvent('download');
+  await technical.locator('#settings-export').click();
+  const backup=JSON.parse(await readFile(await (await backupDownload).path(),'utf8'));
+  assert.ok(backup.associationArchive.items.find(i=>i.id===ballot.id).withdrawn_at);
+  assert.ok(backup.associationArchive.ballots.some(b=>b.item===ballot.id));
   await board.goto(base+'/?partage=1#vie-associative/'+draft.id);
   await board.getByRole('heading',{name:title,exact:true}).waitFor();
   assert.match(new URL(board.url()).hash,/^#propositions\//);
