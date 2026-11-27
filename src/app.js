@@ -1,3 +1,4 @@
+import {createAssociationModule} from './association-ui.js';
 import {enhanceNavigation} from './screen-ui.js';
 import {pageTitles} from './routes.js';
 import {createHubModule} from './hub-ui.js';
@@ -74,6 +75,8 @@ const stocksModule=createStocksModule({app,navigation,getRepositories:()=>reposi
 const cashModule=createCashModule({app,navigation,getRepositories:()=>repositories,referenceUI,download,onUpdate:syncData});
 const reviewModule=createReviewsModule({app,navigation,getRepositories:()=>repositories,getPreferences:()=>preferences,onUpdate:syncData,referenceUI,blocked:()=>blocked,download,importFile,openProject:async id=>{await reviewModule.flush();if(!leave())return;const p=projects.find(p=>p.id===id);if(!p){reviewModule.list();message('Le projet a été supprimé. Le bilan conserve sa copie.',true);return;}current=structuredClone(p);dirty=false;markDraft('projects',false);editor();}});
 const noticesModule=createNoticesModule({app,navigation,getRepositories:()=>repositories,referenceUI,onUpdate:syncData,blocked:()=>blocked,download,prepare:async n=>{const key=n.kind==='convocations'?'pvs':'meetings';const existing=(readAll()[key]||[]).find(d=>d.source?.id===n.id);if(existing){if(!confirm('Un document est déjà lié. Ouvrir celui-ci ? Aucun doublon ne sera créé.'))return;(key==='pvs'?pvModule:meetingModule).openDocument(existing);return;}const doc=linkedDocument(n);await (key==='pvs'?pvModule:meetingModule).importDocument(doc);}});
+const associationModule=createAssociationModule({app,navigation,getRepositories:()=>repositories,getData:readAll,
+  openDocument:(page,id)=>openRoute({page,id}),isActive:()=>activePage==='vie-associative'});
 const hubModule=createHubModule({app,navigation,referenceUI,getRepositories:()=>repositories,onUpdate:syncData,openDocument:(kind,id)=>openRoute({page:kind,id})});
 installReferenceSelectors({app,getDocument:()=>activePage==='projects'?current:activePage==='meetings'?meetingModule.getCurrent():activePage==='pvs'?pvModule.getCurrent():null,getRepositories:()=>repositories,ui:referenceUI,save:()=>activePage==='projects'?save():activePage==='meetings'?meetingModule.saveReference():pvModule.saveReference(),render:()=>activePage==='projects'?editor():activePage==='meetings'?meetingModule.renderEditor():pvModule.renderEditor()});
 window.addEventListener('beforeunload',e=>{if(dirty||meetingModule.hasUnsaved()||pvModule.hasUnsaved()||reviewModule.hasUnsaved()||noticesModule.hasUnsaved()||hubModule.hasUnsaved()){e.preventDefault();e.returnValue='';}});home();
@@ -93,6 +96,13 @@ function navigation(page){
 }
 function home(){
   current=null;meetingModule.clear();pvModule.clear();navigation('home');app.innerHTML=homeView(projects,blocked,meetings.length,pvs.length)+notice;hubModule.mountHome();
+  if(shared()){
+    const portal=document.createElement('section');portal.className='association-card';
+    portal.innerHTML='<h2>Vie associative</h2><p data-association-home></p><button class="secondary">Ouvrir le portail</button>';
+    portal.querySelector('button').onclick=()=>goToPage('vie-associative');
+    app.prepend(portal);associationModule.home(portal.querySelector('[data-association-home]'));
+  }
+
   if(blocked)message('Les données enregistrées sont illisibles. Elles sont préservées ; la création est bloquée. Ne les effacez pas avant de demander de l’aide.',true);
   document.querySelector('#home-create').onclick=()=>{current=project();dirty=false;markDraft('projects',false);editor();};
   for(const k of ['convocations','invitations'])document.querySelector('#home-'+k).onclick=()=>noticesModule.list(k);
@@ -104,7 +114,7 @@ function home(){
 async function goToPage(page){if(shared()?.locked)return;
   await flushWrites();await reviewModule.flush();if(!leave())return;
   dirty=false;markDraft('projects',false);
-  if(['tasks','agenda','association','teams','communication'].includes(page))hubModule.list(page);else if(['convocations','invitations'].includes(page))noticesModule.list(page);else if(page==='shopping')shoppingModule.list();else if(page==='stocks')stocksModule.list();else if(page==='cash')cashModule.list();else if(page==='home')home();else if(page==='meetings')meetingModule.list();else if(page==='pvs')pvModule.list();else if(page==='reviews')reviewModule.list();else if(page==='settings'){navigation('settings');referenceUI.settings(app);}else if(page==='projects')dashboard();else{navigation(page);app.innerHTML='<section class=\"panel error\"><h1>Page indisponible</h1><p>Ce module n’est pas reconnu par cette version. Consultez la version dans les paramètres et rechargez après avoir conservé votre travail.</p></section>';}
+  if(page==='vie-associative')await associationModule.open();else if(['tasks','agenda','association','teams','communication'].includes(page))hubModule.list(page);else if(['convocations','invitations'].includes(page))noticesModule.list(page);else if(page==='shopping')shoppingModule.list();else if(page==='stocks')stocksModule.list();else if(page==='cash')cashModule.list();else if(page==='home')home();else if(page==='meetings')meetingModule.list();else if(page==='pvs')pvModule.list();else if(page==='reviews')reviewModule.list();else if(page==='settings'){navigation('settings');referenceUI.settings(app);}else if(page==='projects')dashboard();else{navigation(page);app.innerHTML='<section class=\"panel error\"><h1>Page indisponible</h1><p>Ce module n’est pas reconnu par cette version. Consultez la version dans les paramètres et rechargez après avoir conservé votre travail.</p></section>';}
   app.focus();window.scrollTo({top:0,behavior:'instant'});
 }
 
@@ -122,6 +132,7 @@ window.addEventListener('vsv-restore-draft',async e=>{await flushWrites();if(!le
 async function openRoute(route,force=false){
  if(!route)return;await flushWrites();if(!force&&!leave())return;
  if(shared())syncData(readAll());shared()?.releasePins();
+ if(route.page==='vie-associative'&&route.id){await associationModule.open(route.id);return;}
  if(route.page==='dossier'&&route.id){hubModule.projectFolder(route.id);return;}
  if(route.id){const record=(readAll()[route.page]||[]).find(d=>d.id===route.id);if(!record){await goToPage(route.page);message('Document introuvable ou supprimé.',true);return;}
  dirty=false;markDraft('projects',false);

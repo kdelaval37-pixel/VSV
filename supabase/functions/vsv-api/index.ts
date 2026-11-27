@@ -19,6 +19,8 @@ const db={
  mailFind:(actor:string,doc:string,fingerprint:string)=>first('vsv_mail_jobs?actor=eq.'+encodeURIComponent(actor)+'&payload->>documentId=eq.'+encodeURIComponent(doc)+'&fingerprint=eq.'+encodeURIComponent(fingerprint)),
  mailGet:(id:string)=>first('vsv_mail_jobs?id=eq.'+encodeURIComponent(id)),mailCreate:(r:any)=>api('/rest/v1/vsv_mail_jobs','POST',r),mailClaim:(id:string,actor:string)=>rpc('vsv_mail_claim',{p_id:id,p_actor:actor}),mailUpdate:(id:string,p:any)=>api('/rest/v1/vsv_mail_jobs?id=eq.'+encodeURIComponent(id),'PATCH',{...p,updated_at:new Date().toISOString()}),mailList:(actor:string,admin:boolean)=>api('/rest/v1/vsv_mail_jobs?order=created_at.desc&limit=100'+(admin?'':'&actor=eq.'+encodeURIComponent(actor))),mailPermission:(id:string,allowed:boolean)=>api('/rest/v1/vsv_access?user_id=eq.'+encodeURIComponent(id),'PATCH',{can_send_mail:allowed}),
  access:(id:string)=>first('vsv_access?user_id=eq.'+encodeURIComponent(id)),
+ canEditAg:(id:string)=>rpc('vsv_association_can_edit_ag',{p_actor:id}),
+ association:(id:string,p:unknown)=>rpc('vsv_association',{p_actor:id,p}),
  snapshot:(id:string)=>rpc('vsv_snapshot',{p_actor:id}),
  migration:(id:string)=>first('vsv_migrations?id=eq.'+encodeURIComponent(id)),
  request:(id:string)=>first('vsv_requests?id=eq.'+encodeURIComponent(id)),

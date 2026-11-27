@@ -177,3 +177,14 @@ Vérifications : 188 tests Node réussis et suite navigateur historique intégr�
 Les captures et résultats exacts sont dans correction-captures/parcours.json. Chromium et PDF réellement exécutés localement ; Auth/API/Realtime/Storage et statuts Google simulés. Aucun nouveau test hébergé annoncé. Les quatre essais hébergés du premier lot restent les seuls confirmés par l’utilisateur. Aucun service worker réel installé/PWA physique, Safari ou Google réel testé.
 
 Mise à jour unique : CORRECTION-VERSION-COMPILEE.md. Aucune migration SQL nouvelle ni code serveur modifié dans cette correction ; reconstruire/téléverser l’intégralité du site TEST puis comparer l’identifiant de version. Si l’API intégrée précédente manque, suivre l’étape API du guide global. Aucun merge main/déploiement de production. Le paquet de test à clé fictive est retiré automatiquement ; reconstruire avec la clé publique TEST via le script de livraison avant téléversement.
+
+## Fonctions associatives et votes — 27 novembre 2026
+
+Branche `feature/fonctions-associatives-votes` issue de `a8337aa`, tête de `feature/hub-associatif-test` vérifiée sur GitHub. Cible exclusivement VSV-TEST. Aucun déploiement ni fusion.
+
+- Portail unique avec compte et fiche adhérente reliés explicitement, fonctions cumulables, commissions et groupes, historique et notifications par compte. Écriture des nouveaux et anciens documents d’AG contrôlée côté serveur, avec conservation de la visibilité historique et accès restreint aux nouveaux brouillons.
+- Propositions de projets et de publications avec contenu soumis figé, pièces à accès ciblé, échéances serveur de 72 h et 24 h par défaut, une voix par adhérent, historique de changement de vote et diagnostic administrateur tracé.
+- Résultats agrégés, départage du président réservé aux publications, réponse commune et correction historisée, décision ou publication manuelle consignée sans rejouer le vote. Notification interne distincte.
+- Tests Node et PostgreSQL jetable, parcours compilé réel sur Chromium et quatre comptes fictifs, capture des écrans et vérification d’une restauration isolée. Voir [LIVRAISON-ASSOCIATION.md](LIVRAISON-ASSOCIATION.md) pour le parcours TEST, le retour arrière, les limites et la préparation d’une publication future soumise à validation.
+
+Validation de cette évolution : 197 tests Node, contrôle Deno de `vsv-api`, migrations groupées appliquées deux fois, tests SQL de confidentialité et de concurrence, puis restauration de la base dans un second PostgreSQL jetable. Le parcours compilé confirme les écritures durables pour les quatre profils ainsi que le suivi d’une publication. La suite historique du paquet compilé passe et le rendu de la fiche projet A4 comparée reste identique au pixel près. Aucun de ces essais ne constitue une validation hébergée de VSV-TEST.

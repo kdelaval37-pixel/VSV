@@ -21,3 +21,21 @@ docker exec -i "$container" psql -U postgres -v ON_ERROR_STOP=1 < tests/sql/acce
 docker exec -i "$container" psql -U postgres -v ON_ERROR_STOP=1 < tests/sql/hub.sql
 
 VSV_SQL_CONTAINER="$container" node tests/sql/concurrency.mjs
+VSV_SQL_CONTAINER="$container" node tests/sql/association.mjs
+if [[ "${VSV_ASSOCIATION_BROWSER:-0}" == 1 ]]; then
+ VSV_SQL_CONTAINER="$container" node tests/browser/association-compiled.mjs
+fi
+# Restaurer un instantané réel dans une deuxième base du conteneur jetable.
+docker exec "$container" createdb -U postgres vsv_association_recovery
+docker exec "$container" sh -ec 'pg_dump -U postgres -Fc postgres | pg_restore -U postgres --exit-on-error -d vsv_association_recovery'
+for database in postgres vsv_association_recovery; do
+ snapshot=$(docker exec "$container" psql -U postgres -d "$database" -tA -v ON_ERROR_STOP=1 -c "
+ select jsonb_build_object(
+  'items',(select jsonb_agg(i order by id) from public.vsv_association_items i),
+  'votes',(select jsonb_agg(b order by item,member) from public.vsv_association_ballots b),
+  'reads',(select jsonb_agg(r order by actor,event) from public.vsv_association_read r),
+  'terms',(select jsonb_agg(t order by id) from public.vsv_association_terms t),
+  'files',(select jsonb_agg(f order by id) from public.vsv_association_files f));")
+ if [[ "$database" == postgres ]]; then original_snapshot="$snapshot"; else [[ "$original_snapshot" == "$snapshot" ]]; fi
+done
+echo "Restauration PostgreSQL isolée : mêmes mandats, dossiers, bulletins, pièces et lectures."

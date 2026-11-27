@@ -90,3 +90,14 @@
  @media(max-width:650px){body>header{flex-direction:row;align-items:center;padding:12px 16px}body>header .brand{gap:10px}body>header .brand img{width:48px;height:48px;border-radius:12px}body>header strong{font-size:23px}body>header .brand>div>span{font-size:10px}body>header>p{display:none}.app-layout main{padding:18px 14px 32px}.menu-bar{padding:7px 14px}.welcome{padding:24px}.welcome h1{font-size:32px}.panel,.card,.category-card.available,.hub-home{padding:20px;border-radius:18px}.toolbar{padding:14px}.toolbar label{min-width:0;max-width:none}.hub-overview>section{padding:16px}.home-stats{grid-template-columns:1fr}.home-stats>div{display:flex;align-items:center;gap:16px}.home-stats strong{font-size:28px}.sidebar button{display:flex}.heading .actions{width:100%}.heading .actions button{flex:1 1 auto}.hub-home>.heading a{display:block}.grid{gap:18px}dialog,.reference-dialog,.shared-dialog{border-radius:18px;max-width:calc(100vw - 20px)}.line{padding:12px;border-radius:12px}.version-panel strong{overflow-wrap:anywhere}}
  @media(prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 }
+
+@media screen {
+  .association-card { margin-block: 1rem; padding: 1rem; border: 1px solid var(--border, currentColor); border-radius: .75rem; }
+  .association-form { display: grid; gap: .75rem; max-inline-size: 44rem; margin-block: 1rem; }
+  .association-form label { display: grid; gap: .25rem; }
+  .association-form label:has(input[type="checkbox"]) { display: flex; align-items: center; }
+  .association-form button { justify-self: start; }
+  .association-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .association-image { display: block; max-inline-size: min(100%, 32rem); max-block-size: 25rem; }
+  .association-card pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+}

@@ -3,7 +3,9 @@ begin;
 insert into auth.users(id,email)values('11111111-1111-4111-8111-111111111111','a@example.invalid'),('22222222-2222-4222-8222-222222222222','b@example.invalid'),('33333333-3333-4333-8333-333333333333','admin@example.invalid'),('44444444-4444-4444-8444-444444444444','outside@example.invalid');
 insert into public.vsv_access(user_id,technical_admin)values('11111111-1111-4111-8111-111111111111',false),('22222222-2222-4222-8222-222222222222',false),('33333333-3333-4333-8333-333333333333',true);
 insert into public.vsv_documents(kind,id,payload)values('projects','fictif','{"id":"fictif"}');
-insert into public.vsv_documents(kind,id,payload)values('convocations','convocation-fictive','{"id":"convocation-fictive"}'),('invitations','invitation-fictive','{"id":"invitation-fictive"}');
+insert into public.vsv_documents(kind,id,payload,updated_by)values
+('convocations','convocation-fictive','{"id":"convocation-fictive","status":"Envoyé"}','33333333-3333-4333-8333-333333333333'),
+('invitations','invitation-fictive','{"id":"invitation-fictive"}',null);
 insert into storage.objects(bucket_id,name)values('vsv-private','fictif.png');
 set local role anon;
 do $$begin begin perform * from public.vsv_documents;raise exception 'ÉCHEC anonyme autorisé';exception when insufficient_privilege then null;end;end$$;

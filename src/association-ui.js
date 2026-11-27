@@ -1,0 +1,394 @@
+import {filePayload} from './shared/files-ui.js';
+import {shared} from './shared/runtime.js';
+
+const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({
+  '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+}[c]));
+const linksMarkup = value => value?.split(/\r?\n/).map(line => {
+  try {
+    const url=new URL(line.trim());
+    if(['https:','http:'].includes(url.protocol))
+      return `<a href="${escape(url.href)}" target="_blank" rel="noopener noreferrer">${escape(line)}</a>`;
+  } catch {}
+  return escape(line);
+}).join('<br>');
+const dateTime = value => new Date(value).toLocaleString('fr-FR');
+const today = () => new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Paris'});
+const outcomes = {approved:'Approuvé',refused:'Refusé',pending:'À décider'};
+const voteLabels = {for:'Pour',against:'Contre'};
+const filters = {draft:'Brouillon',open:'Vote ouvert',waiting:'Réponse à transmettre',closed:'Vote clos',handled:'Traité'};
+const dispositions = {review:'À examiner',retained:'Publication retenue',rejected:'Publication non retenue',published:'Publiée manuellement'};
+const roles = {board:'CA',president:'Présidence',group:'Affectation'};
+const option = (value,label,selected) => `<option value="${escape(value)}"${value===selected?' selected':''}>${escape(label)}</option>`;
+const field = (name,label,value='',type='text',required=false) =>
+  `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}"${required?' required':''}></label>`;
+const area = (name,label,value='',required=false) =>
+  `<label>${label}<textarea name="${name}"${required?' required':''}>${escape(value)}</textarea></label>`;
+const button = (text,attributes='') => `<button type="button" class="secondary" ${attributes}>${text}</button>`;
+const selection = (name,label,options) => `<label>${label}<select name="${name}">${options}</select></label>`;
+const download = (name,blob) => {
+  const url=URL.createObjectURL(blob);
+  const link=document.createElement('a');
+  link.href=url;
+  link.download=name;
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(url),1000);
+};
+
+export function createAssociationModule({app,navigation,getRepositories,getData,openDocument,isActive}) {
+  let state, panel='mine', selected=null, revisionFrom=null, draftKind=null, generation=0;
+  const api = payload => {
+    const store=shared();
+    if(!store)throw Error('Connectez-vous à VSV-TEST pour accéder aux fonctions associatives.');
+    return store.call({action:'association',...payload});
+  };
+  const members = () => getRepositories().members || [];
+  const name = id => {
+    const person=members().find(entry=>entry.id===id);
+    return person?.fullName || (person && [person.firstName,person.lastName].filter(Boolean).join(' ')) || id;
+  };
+  const memberOptions = id => option('','Sélectionner',id)+members().map(m=>option(m.id,name(m.id),id)).join('');
+  const groupOptions = id => option('','Aucun',id)+state.groups.map(g=>option(g.id,g.name,id)).join('');
+  const manager = () => state.board || state.admin;
+  const form = (op,body,label,attrs='') => `<form class="association-form" data-assoc-form="${op}" ${attrs}>${body}<button>${label}</button></form>`;
+  const selectDecision = (values,current) => selection('decision','Décision',Object.entries(values).map(([k,v])=>option(k,v,current)).join(''));
+
+  function itemEditor(item) {
+    const kind=item?.kind || draftKind;
+    const content=item?.content || revisionFrom?.content || {};
+    return form('draft',field('title',kind==='publication'?'Titre interne':'Nom du projet',content.title,'text',true)+
+      (kind==='project'?field('goal','But',content.goal):'')+
+      area('description',kind==='publication'?'Texte exact':'Description',content.description,true)+
+      (kind==='project'?area('needs','Besoins',content.needs):area('links','Liens (un par ligne)',content.links)+area('notes','Notes internes',content.notes)),
+    'Enregistrer le brouillon',`data-kind="${kind}"`);
+  }
+
+  function tally(item) {
+    if(!item.tally)return '';
+    const t=item.tally;
+    return `<p>Habilités <strong>${t.eligible}</strong> · Votants <strong>${t.voters}</strong> · Pour <strong>${t.for}</strong> · Contre <strong>${t.against}</strong> · Non-votants <strong>${t.nonVoters}</strong></p>
+      ${t.outcome?`<p>Résultat du vote <strong>${outcomes[t.outcome]}</strong>${t.tieBreak?` · Voix de départage ${voteLabels[t.tieBreak]}`:''}</p>`:''}`;
+  }
+
+  function detail(item) {
+    const c=item.content;
+    const files=item.files.map(file=>`<li>${button(escape(file.name),`data-file="${file.id}"`)}
+      ${file.mime.startsWith('image/')?button('Aperçu photo',`data-image="${file.id}"`):''}
+      ${item.mine&&!item.opened_at?button('Retirer',`data-detach="${file.id}"`):''}</li>`).join('');
+    const remaining=Math.max(0,Date.parse(item.deadline)-Date.parse(state.now));
+    const deadline=item.deadline?`<p>Échéance ${dateTime(item.deadline)}${item.closed?' · Scrutin clos':` · ${Math.ceil(remaining/60000)} min restantes au dernier rafraîchissement`}</p>`:'';
+    const response=item.response;
+    const treatment=response?`<p>Réponse du CA <strong>${outcomes[response.decision]}</strong> · ${dateTime(response.at)}</p>
+      <p class="association-text">${escape(response.message)}</p>
+      ${response.reason?`<p>Motif de la décision · ${escape(response.reason)}</p>`:''}
+      ${item.tally?.outcome&&item.tally.outcome!==response.decision?'<p>La décision du CA diffère du résultat du scrutin.</p>':''}
+      ${response.reference?`<p>Référence · ${escape(response.reference)}</p>`:''}`:'';
+    const disposition=item.disposition?`<p>Suivi du CA · ${dispositions[item.disposition.decision]} ·
+      ${escape(item.disposition.date)} ${linksMarkup(item.disposition.link)||''} ${escape(item.disposition.reason)}</p>`:'';
+    const refusalNotes=item.refusals?.length?`<details><summary>Motifs de refus sans attribution</summary>
+      <p>Le texte peut permettre d’identifier son auteur.</p><ul>${item.refusals.map(r=>`<li>${escape(r)}</li>`).join('')}</ul></details>`:'';
+    return `<section class="association-card"><h2>${escape(c.title)}</h2>
+      ${item.kind==='project'&&item.opened_at&&!response?'<p><strong>En cours de traitement</strong></p>':''}
+      <p class="association-text">${escape(c.description)}</p>
+      ${[['But',c.goal],['Besoins',c.needs],['Notes',c.notes]].filter(([,v])=>v).map(([label,value])=>
+        `<p class="association-text"><strong>${label}</strong> · ${escape(value)}</p>`).join('')}
+      ${c.links?`<p class="association-text"><strong>Liens</strong> · ${linksMarkup(c.links)}</p>`:''}
+      ${item.mine&&!item.opened_at?itemEditor(item):''}
+      ${files?`<ul>${files}</ul>`:''}
+      ${item.mine&&!item.opened_at?form('attach','<p>PNG, JPEG et WebP jusqu’à 225 Ko, PDF jusqu’à 5 Mio. Pour une vidéo, ajoutez un lien dans le brouillon.</p><label>Pièce jointe<input name="attachment" type="file" accept="image/png,image/jpeg,image/webp,application/pdf" required></label>','Joindre le fichier')+
+        button(item.kind==='project'?'Soumettre au CA':'Ouvrir le vote', 'data-open-vote'):''}
+      ${item.kind==='publication'&&item.mine&&item.opened_at?button('Préparer une nouvelle version','data-version'):''}
+      ${deadline}${tally(item)}
+      ${item.president_state==='ambiguous'?'<p>Présidence · À vérifier</p>':''}
+      ${item.myVote?`<p>Votre vote · ${voteLabels[item.myVote.choice]}${item.myVote.reason?` · ${escape(item.myVote.reason)}`:''}</p>`:''}
+      ${item.opened_at&&!item.closed&&item.eligibleToVote?form('vote',
+        selection('choice','Votre choix',Object.entries(voteLabels).map(([k,v])=>option(k,v,item.myVote?.choice)).join(''))+
+        (item.kind==='project'?area('reason','Justification (obligatoire en cas de vote contre)',item.myVote?.reason):''),
+        item.myVote?'Modifier mon vote':'Enregistrer mon vote'):''}
+      ${state.board&&item.kind==='project'&&item.opened_at&&!item.closed?form('close',
+        field('reason','Motif de clôture anticipée','','text',true),'Clôturer par anticipation'):''}
+      ${treatment}${disposition}${refusalNotes}
+      ${state.board&&item.closed&&item.kind==='project'?form(response?'correct':'respond',
+        selectDecision({approved:'Approuver',refused:'Refuser'},response?.decision || item.tally.outcome)+
+        area('message','Réponse commune',response?.message)+area('reason','Motif de la décision ou de la correction',response?.reason)+
+        field('reference','Référence de la décision',response?.reference),response?'Envoyer une correction':'Valider et envoyer la réponse'):''}
+      ${state.board&&response?.decision==='approved'?(item.operational_project?
+        button('Ouvrir la fiche projet','data-project'):button('Préparer la fiche projet','data-prepare')):''}
+      ${state.board&&item.closed&&item.kind==='publication'?form('disposition',selectDecision(dispositions,item.disposition?.decision)+
+        field('reason','Motif',item.disposition?.reason)+field('date','Date de publication',item.disposition?.date,'date')+
+        field('link','Lien de publication',item.disposition?.link,'url'),'Enregistrer le suivi'):''}
+      ${state.admin&&item.opened_at?`<details><summary>Diagnostic technique des bulletins</summary><p>Les choix sont confidentiels pour les autres comptes et les consultations techniques sont tracées.</p>
+        ${form('diagnostic',field('reason','Motif de consultation','','text',true),'Consulter les bulletins')}</details>`:''}</section>`;
+  }
+
+  function groupEditor(group) {
+    return form('group',field('name','Nom',group?.name,'text',true)+
+      selection('kind','Type',option('commission','Commission',group?.kind)+option('working-group','Groupe de travail',group?.kind))+
+      area('description','Description',group?.description)+area('mission','Mission',group?.mission)+
+      field('starts','Début',group?.starts||today(),'date',true)+field('ends','Fin',group?.ends,'date')+
+      selection('member','Coordinateur',memberOptions(group?.coordinator))+
+      selection('project','Fiche projet liée',option('','Aucune',group?.project)+
+        (getData().projects||[]).map(p=>option(p.id,p.name,group?.project)).join(''))+
+      selection('team','Équipe de bénévolat associée',option('','Aucune',group?.team)+
+        (getData().hub||[]).filter(p=>p.type==='team').map(p=>option(p.id,p.title,group?.team)).join(''))+
+      `<label><input name="permanent" type="checkbox" ${group?.permanent?'checked':''}> Permanent</label>
+       <label><input name="archived" type="checkbox" ${group?.archived?'checked':''}> Archivé</label>`,'Enregistrer le groupe',
+      `data-group="${group?.id||''}" data-version="${group?.version||0}"`);
+  }
+
+  function groups() {
+    return `<section class="association-card"><h2>Commissions et groupes de travail</h2>
+      ${state.groups.length?state.groups.map(g=>`<article data-group-card="${g.id}"><h3>${escape(g.name)}</h3>
+        <p>${g.kind==='commission'?'Commission':'Groupe de travail'} · ${g.permanent?'Permanent':'Provisoire'} · ${g.archived?'Archivé':'Actif'}
+          ${state.member&&g.members.includes(state.member)?' · Votre affectation':''}</p>
+        <p>${escape(g.starts)}${g.ends?' → '+escape(g.ends):''}</p>
+        <p class="association-text">${escape(g.description)}\n${escape(g.mission)}</p>
+        <p>${g.coordinator?'Coordination · '+escape(name(g.coordinator))+' · ':''}
+          ${g.members.length?g.members.map(id=>escape(name(id))).join(', '):'Aucun membre affecté'}</p>
+        ${g.project?`<a href="#projects/${encodeURIComponent(g.project)}">Fiche projet liée</a>`:''}
+        ${g.team?`<p><a href="#hub/${encodeURIComponent(g.team)}">Équipe et créneaux de bénévolat</a></p>`:''}
+        ${manager()?`<details><summary>Modifier le groupe</summary>${groupEditor(g)}</details>`:''}</article>`).join(''):'<p>Aucun groupe enregistré.</p>'}
+      ${manager()?`<details><summary>Créer un groupe</summary>${groupEditor()}</details>`:''}</section>`;
+  }
+
+  function management() {
+    const termFields=selection('member','Adhérent',memberOptions())+
+      selection('role','Fonction',Object.entries(roles).map(([k,v])=>option(k,v)).join(''))+
+      selection('group','Groupe (pour une affectation)',groupOptions())+
+      field('effective','Date d’effet',today(),'date',true)+field('reason','Motif','','text',true)+field('reference','Référence du PV ou de la décision');
+    return `<section class="association-card"><h2>Fonctions associatives</h2>
+      <p>Enregistrez une décision déjà prise par l’association. Présidence actuelle · ${escape(name(state.president))}</p>
+      <details><summary>Enregistrer une nomination</summary>${form('appoint',termFields,'Nommer ou affecter')}</details>
+      <details><summary>Enregistrer un retrait</summary>${form('remove',termFields,'Retirer la fonction')}</details>
+      <details><summary>Historique des fonctions</summary>${state.terms.length?`<ul>${state.terms.map(t=>`<li>
+        ${escape(name(t.member))} · ${roles[t.role]} ${escape(state.groups.find(g=>g.id===t.group_id)?.name)} · ${t.starts} → ${t.ends||(t.starts>today()?'à venir':'actif')}
+        · ${escape(t.reason)} ${escape(t.reference)} ${escape(t.removal_reason)} ${escape(t.removal_reference)}
+        <small>Enregistré par ${escape(t.assigned_by)}${t.removed_by?' · Retiré par '+escape(t.removed_by):''}</small></li>`).join('')}</ul>`:'<p>Aucune fonction enregistrée.</p>'}</details>
+      ${form('duration',`<label>Durée des nouveaux votes de publication (heures)<input type="number" min="1" max="8760" name="hours" value="${state.hours}" required></label>`,'Enregistrer la durée')}
+      ${state.admin?`<details><summary>Liaison explicite compte–adhérent</summary>
+        ${form('link',selection('account','Compte autorisé',state.accounts.filter(a=>!a.member).map(a=>option(a.id,a.email||a.id)).join(''))+
+          selection('member','Fiche adhérent',memberOptions()),'Associer le compte')}
+        <ul>${state.accounts.filter(a=>a.member).map(a=>`<li>${escape(a.email||a.id)} · ${escape(name(a.member))}
+          <details><summary>Corriger ce lien</summary>${form('relink',
+            `<input type="hidden" name="account" value="${escape(a.id)}"><input type="hidden" name="previousMember" value="${escape(a.member)}">`+
+            selection('member','Fiche adhérent correcte',memberOptions(a.member))+field('reason','Motif de correction','','text',true),
+            'Corriger la liaison')}</details></li>`).join('')}</ul></details>
+        ${button('Exporter la sauvegarde technique','data-backup')}
+        <details><summary>Ouvrir une sauvegarde comme archive</summary>
+          <p>Le fichier reste consultable par l’administration technique. Les droits, votes, réponses et notifications actifs ne sont pas importés.</p>
+          ${form('archive-backup','<label>Sauvegarde associative JSON<input type="file" name="archive" accept=".json,application/json" required></label>','Archiver la sauvegarde')}
+          <ul>${state.archives.map(a=>`<li>${button('Télécharger l’archive du '+dateTime(a.created_at),`data-archive="${a.fingerprint}"`)}</li>`).join('')}</ul>
+        </details>`:''}</section>`;
+  }
+
+  function render() {
+    let items=state.items.filter(item=>panel==='mine'?item.mine:panel==='publications'?
+      item.kind==='publication'&&item.opened_at:panel==='queue'?
+        item.opened_at&&(item.kind==='project'||item.closed):false);
+    if(panel==='queue')items=items.sort((a,b)=>Number(Boolean(a.response||a.disposition))-Number(Boolean(b.response||b.disposition)));
+    const current=state.items.find(i=>i.id===selected);
+    app.innerHTML=`<div class="heading"><h1>Vie associative</h1>${button('Actualiser','data-reload')}</div>
+      <p>${state.member?'Adhérent · '+escape(name(state.member)):'Compte sans fiche d’adhérent liée. Demandez une liaison explicite à un administrateur technique pour proposer ou voter.'}
+        ${state.board?' · Membre du CA':''}${state.isPresident?' · Présidence':''}${state.admin?' · Administration technique':''}</p>
+      <div class="actions" aria-label="Vues associatives">
+        ${Object.entries({mine:'Mes propositions',publications:'Publications',groups:'Commissions et groupes',votes:'Mes votes',
+          ...(manager()?{queue:'À traiter par le CA',manage:'Fonctions et réglages'}:{}),notifications:
+          `Notifications (${state.notifications.filter(n=>!n.read).length})`}).map(([key,label])=>
+            button(label,`data-panel="${key}" aria-pressed="${key===panel}"`)).join('')}
+      </div><p data-assoc-message role="status"></p>
+      ${panel==='votes'?`<section class="association-card"><h2>Mes votes</h2>
+        ${state.ownVotes.length?`<ul>${state.ownVotes.map(v=>`<li>${escape(v.title)} · ${voteLabels[v.choice]} · ${dateTime(v.at)}
+          ${v.reason?' · '+escape(v.reason):''}</li>`).join('')}</ul>`:'<p>Aucun vote enregistré pour votre fiche.</p>'}</section>`:''}
+      ${panel==='manage'&&manager()?management():''}${panel==='groups'?groups():''}
+      ${panel==='notifications'?`<ul>${state.notifications.map(n=>`<li>${n.priority?'<strong>Priorité</strong> · ':''}
+        ${button(escape(n.label),`data-item="${n.item||''}" data-assignment="${n.group||''}"`)}${button(n.read?'Marquer non lue':'Marquer lue',
+        `data-event="${n.key}" data-event-item="${n.item||''}" data-read="${n.read}"`)}
+      </li>`).join('')||'<li>Aucune notification.</li>'}</ul>`:''}
+      ${['mine','publications','queue'].includes(panel)?`<div class="actions">
+        ${state.member&&panel==='mine'?button('Proposer un projet','data-new="project"')+button('Proposer une publication','data-new="publication"'):''}
+        <label>Rechercher <input data-assoc-search type="search"></label>
+        ${selection('associationStatus','Filtrer par état',option('','Tous les états')+Object.entries(filters).map(([k,v])=>option(k,v)).join(''))}</div>
+        <ul data-assoc-items>${items.map(i=>`<li data-title="${escape(i.content.title)}" data-status="${i.response||i.disposition?'handled':i.closed?
+          (i.kind==='project'?'waiting':'closed'):i.opened_at?'open':'draft'}">${button(escape(i.content.title),`data-item="${i.id}"`)}
+          ${i.response?outcomes[i.response.decision]:i.closed?
+            (i.kind==='project'?'Réponse à transmettre':outcomes[i.tally.outcome]+(i.tally.voters===0?' · Aucun vote':'')):
+            i.opened_at?'Vote ouvert':'Brouillon'}${i.disposition?' · '+dispositions[i.disposition.decision]:''}</li>`).join('')||'<li>Aucun dossier dans cette vue.</li>'}</ul>`:''}
+      ${draftKind?itemEditor():current?detail(current):''}
+      <p>${button('Exporter mes dossiers accessibles','data-summary-backup')}</p>`;
+    const search=app.querySelector('[data-assoc-search]');
+    const filter=app.querySelector('[name=associationStatus]');
+    if(search&&filter){
+      const update=()=>{
+        const query=search.value.toLocaleLowerCase('fr');
+        app.querySelectorAll('[data-title]').forEach(row=>{
+          row.hidden=(!row.dataset.title.toLocaleLowerCase('fr').includes(query))||
+            Boolean(filter.value&&row.dataset.status!==filter.value);
+        });
+      };
+      search.addEventListener('input',update);
+      filter.addEventListener('change',update);
+    }
+  }
+
+  async function load() {
+    const token=++generation;
+    const next=await api({op:'list'});
+    if(token!==generation||!isActive())return;
+    state=next;
+    render();
+  }
+
+  async function perform(element,operation) {
+    element.disabled=true;
+    const message=app.querySelector('[data-assoc-message]');
+    try {
+      await operation();
+    } catch(error) {
+      if(isActive()&&message)message.textContent=error.message;
+    } finally {
+      element.disabled=false;
+    }
+  }
+
+  function command(input,source) {
+    const serialized=JSON.stringify(input);
+    if(source.associationRequest?.serialized!==serialized)
+      source.associationRequest={serialized,id:crypto.randomUUID()};
+    return api({...input,request:source.associationRequest.id});
+  }
+
+  app.addEventListener('submit',event=>{
+    const f=event.target;
+    if(!f.dataset.assocForm || !isActive())return;
+    event.preventDefault();
+    const submitter=event.submitter || f.querySelector('button');
+    const item=state.items.find(i=>i.id===selected);
+    const op=f.dataset.assocForm;
+    const values=Object.fromEntries(new FormData(f));
+    perform(submitter,async()=>{
+      let input={op,item:item?.id,...values};
+      if(op==='draft'){
+        const id=item?.id || (f.dataset.draftId ||= crypto.randomUUID());
+        input={op,item:id,version:item?.version||0,kind:f.dataset.kind,content:values,...(revisionFrom?{previous:revisionFrom.id}:{})};
+      }
+      if(op==='group'){
+        input={...values,op,group:f.dataset.group||(f.dataset.newGroup ||= crypto.randomUUID()),version:Number(f.dataset.version),
+          permanent:!!values.permanent,archived:!!values.archived};
+      }
+      if(op==='attach'){
+        const file=values.attachment;
+        if(file.type.startsWith('video/')||file.size>8000000)throw Error('Fichier trop volumineux. Pour une vidéo, ajoutez un lien.');
+        input={op,item:item.id,version:item.version,...await filePayload(file)};
+      }
+      if(op==='archive-backup'){
+        const file=values.archive;
+        if(file.size>20_000_000)throw Error('Archive trop volumineuse pour l’interface. Utilisez une sauvegarde PostgreSQL isolée.');
+        input={op,archive:JSON.parse(await file.text())};
+      }
+      if(op==='correct')input.expected=item.response.at;
+      if(op==='disposition')input.expected=item.disposition?.at;
+      if(op==='close'&&!confirm('Clôturer maintenant prive les autres membres du CA du temps restant. Confirmer ?'))return;
+      if(['respond','correct'].includes(op)&&!confirm(values.decision==='refused'?
+        'Confirmez-vous que cette réponse exprime la position retenue par le CA ?':'Rendre cette réponse disponible à l’auteur ?'))return;
+      if(['close','respond','correct'].includes(op))input.confirmed=true;
+      const result=await command(input,f);
+      if(!isActive())return;
+      if(op==='diagnostic'){
+        const output=document.createElement('pre');
+        output.textContent=result.ballots.map(v=>`${name(v.member)} · ${voteLabels[v.choice]} · ${v.reason}`).join('\n')||'Aucun bulletin.';
+        f.after(output);
+        return;
+      }
+      if(op==='draft'){selected=input.item;draftKind=null;revisionFrom=null;}
+      await load();
+      app.querySelector('[data-assoc-message]').textContent='Enregistré sur le serveur.';
+    });
+  });
+
+  app.addEventListener('click',event=>{
+    const target=event.target.closest('button');
+    if(!isActive()||!target||!state)return;
+    const d=target.dataset;
+    const item=state.items.find(i=>i.id===selected);
+    if(d.panel){panel=d.panel;selected=null;draftKind=null;revisionFrom=null;render();return;}
+    if(d.new){selected=null;draftKind=d.new;revisionFrom=null;render();return;}
+    if(d.assignment){panel='groups';selected=null;render();app.querySelector(`[data-group-card="${d.assignment}"]`)?.scrollIntoView();return;}
+    if(d.item){selected=d.item;draftKind=null;revisionFrom=null;history.replaceState(null,'','#vie-associative/'+selected);render();app.querySelector('.association-card:last-child h2')?.scrollIntoView();return;}
+    if('version' in d){revisionFrom=item;selected=null;draftKind='publication';render();return;}
+    if('project' in d){openDocument('projects',item.operational_project);return;}
+    if('reload' in d){perform(target,load);return;}
+    if(d.archive){
+      perform(target,async()=>{
+        const data=await api({op:'archive-download',fingerprint:d.archive});
+        download('vsv-association-archive-confidentielle.json',new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+      });
+      return;
+    }
+    if('summaryBackup' in d){
+      perform(target,async()=>{
+        const data=await api({op:'summary-backup'});
+        download('vsv-association-dossiers.json',new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+      });
+      return;
+    }
+    if('backup' in d){
+      perform(target,async()=>{
+        if(!confirm('Télécharger une sauvegarde confidentielle contenant les bulletins nominatifs ?'))return;
+        const data=await api({op:'backup'});
+        download('vsv-association-confidentiel.json',new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));
+      });
+      return;
+    }
+    if(d.file||d.image){
+      perform(target,async()=>{
+        const file=await api({op:'file',item:item.id,file:d.file||d.image});
+        const blob=new Blob([Uint8Array.from(atob(file.base64),c=>c.charCodeAt(0))],{type:file.mime});
+        if(d.image){
+          const image=document.createElement('img');
+          const url=URL.createObjectURL(blob);
+          image.alt=file.name;
+          image.className='association-image';
+          image.onload=image.onerror=()=>URL.revokeObjectURL(url);
+          image.src=url;
+          target.after(image);
+        }else download(file.name,blob);
+      });
+      return;
+    }
+    if(!('openVote' in d || d.detach || d.event || 'prepare' in d))return;
+    perform(target,async()=>{
+      if('openVote' in d&&!confirm('Ouvrir le scrutin sur le contenu et les pièces affichés ?'))return;
+      if('prepare' in d&&!confirm('Créer une fiche projet opérationnelle à partir de cette proposition ?'))return;
+      await command(d.event?{op:'read',item:d.eventItem,event:d.event,read:d.read!=='true'}:
+        {op:d.detach?'detach':'prepare' in d?'prepare':'open',item:item.id,version:item.version,...(d.detach?{file:d.detach}:{})},target);
+      if('prepare' in d)await shared().refresh();
+      if(isActive())await load();
+    });
+  });
+
+  async function open(id=null) {
+    navigation('vie-associative');
+    selected=id;draftKind=null;revisionFrom=null;
+    if(id)history.replaceState(null,'','#vie-associative/'+encodeURIComponent(id));
+    app.innerHTML='<h1>Vie associative</h1><p role="status">Chargement…</p>';
+    try {
+      await load();
+    } catch(e) {
+      if(isActive())app.querySelector('[role=status]').textContent=e.message;
+    }
+  }
+
+  async function home(container) {
+    try {
+      const data=await api({op:'profile'});
+      if(!container.isConnected)return;
+      const unread=data.unread;
+      container.textContent=[data.member?'Adhérent':'Compte à lier',data.board?'CA':'',data.isPresident?'Présidence':'',data.admin?'Administration technique':'',
+        unread?`${unread} notification${unread>1?'s':''}`:''].filter(Boolean).join(' · ');
+    } catch {
+      if(container.isConnected)container.textContent='Informations associatives indisponibles.';
+    }
+  }
+
+  return {open,home};
+}
