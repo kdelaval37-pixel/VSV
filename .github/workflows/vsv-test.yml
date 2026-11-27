@@ -1,0 +1,227 @@
+name: Déployer VSV
+on:
+  push:
+    branches: [feature/fonctions-associatives-votes, main]
+    paths: ['.github/workflows/vsv-test.yml', 'src/**', 'index.html', 'supabase/**', 'scripts/**', 'tests/**', 'package*.json']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: deploy-vsv-${{ github.ref_name == 'main' && 'production' || 'test' }}
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  deploy:
+    if: github.repository == 'kdelaval37-pixel/VSV' && (github.ref == 'refs/heads/feature/fonctions-associatives-votes' || github.ref == 'refs/heads/main')
+    environment: ${{ github.ref_name == 'main' && 'VSV-PRODUCTION' || 'VSV-TEST' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    env:
+      VSV_BUILD_TARGET: ${{ github.ref_name == 'main' && 'production' || 'test' }}
+      VSV_SITE_URL: ${{ github.ref_name == 'main' && 'https://vsv-byl.pages.dev/' || 'https://vsv-test.pages.dev/' }}
+      VSV_SITE_HOST: ${{ github.ref_name == 'main' && 'vsv-byl.pages.dev' || 'vsv-test.pages.dev' }}
+      VSV_PROJECT_REF: ${{ github.ref_name == 'main' && 'zbbxhhtqcyryabfftbvq' || 'grgvwyedfrxnwhgdqpoj' }}
+      VSV_SUPABASE_URL: ${{ github.ref_name == 'main' && 'https://zbbxhhtqcyryabfftbvq.supabase.co' || 'https://grgvwyedfrxnwhgdqpoj.supabase.co' }}
+      VSV_PAGES_PROJECT: ${{ github.ref_name == 'main' && 'vsv' || 'vsv-test' }}
+      VSV_VERSION_TARGET: ${{ github.ref_name == 'main' && 'production' || 'VSV-TEST' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 2.75.0
+      - name: Tester la version
+        run: |
+          npm ci
+          npm test
+          VSV_BUILD_TARGET=test VSV_BROWSER_EXECUTABLE="$(command -v google-chrome || command -v chromium)" VSV_ASSOCIATION_BROWSER=1 npm run test:sql
+          if [[ "$VSV_BUILD_TARGET" == production ]]; then
+            node scripts/prepare-production.mjs
+            cp release/vsv-production-mise-a-jour.sql "$RUNNER_TEMP/vsv-release.sql"
+          else
+            node --input-type=module -e "import {upgradeSql} from './scripts/prepare-global.mjs'; process.stdout.write(await upgradeSql());" > "$RUNNER_TEMP/vsv-release.sql"
+          fi
+      - name: Vérifier la sauvegarde de production
+        if: github.ref_name == 'main'
+        env:
+          VSV_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VSV_SUPABASE_PUBLISHABLE_KEY }}
+          VSV_PRODUCTION_DATABASE_URL: ${{ secrets.VSV_PRODUCTION_DATABASE_URL }}
+          VSV_PRODUCTION_BACKUP_RECEIPT: ${{ vars.VSV_PRODUCTION_BACKUP_RECEIPT }}
+        run: node scripts/production-release.mjs verify
+      - name: Vérifier les accès Supabase de production
+        if: github.ref_name == 'main'
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.VSV_PRODUCTION_SUPABASE_ACCESS_TOKEN }}
+          VSV_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VSV_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          curl -fsS --max-time 25 -o /dev/null \
+            -H "Authorization: Bearer $SUPABASE_ACCESS_TOKEN" "https://api.supabase.com/v1/projects/$VSV_PROJECT_REF/functions/vsv-api"
+          curl -fsS --max-time 25 -o /dev/null \
+            -H "apikey: $VSV_SUPABASE_PUBLISHABLE_KEY" "$VSV_SUPABASE_URL/auth/v1/settings"
+      - name: Installer le client PostgreSQL 17
+        run: |
+          curl -fsS --max-time 30 https://www.postgresql.org/media/keys/ACCC4CF8.asc >"$RUNNER_TEMP/postgresql.asc"
+          fingerprint=$(gpg --show-keys --with-colons "$RUNNER_TEMP/postgresql.asc" | awk -F: '$1=="fpr" && !seen++ {print $10}')
+          test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+          sudo install -m 0644 "$RUNNER_TEMP/postgresql.asc" /usr/share/keyrings/vsv-postgresql.asc
+          echo 'deb [signed-by=/usr/share/keyrings/vsv-postgresql.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' |
+            sudo tee /etc/apt/sources.list.d/vsv-postgresql.list >/dev/null
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-client-17
+      - name: Vérifier la cible Pages et ses droits
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ github.ref_name == 'main' && secrets.VSV_PRODUCTION_CLOUDFLARE_API_TOKEN || (github.ref_name != 'main' && secrets.CLOUDFLARE_API_TOKEN) }}
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN"
+          [[ "$CLOUDFLARE_ACCOUNT_ID" =~ ^[[:xdigit:]]{32}$ ]]
+          config=$(curl -fsS --max-time 30 -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+            "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/pages/projects/$VSV_PAGES_PROJECT")
+          branch=$(jq -er --arg project "$VSV_PAGES_PROJECT" --arg host "$VSV_SITE_HOST" '
+            select(.success and .result.name == $project and .result.subdomain == $host)
+            | .result.production_branch | select(test("^[A-Za-z0-9][A-Za-z0-9._/-]*$"))' <<<"$config")
+          if [[ "$VSV_BUILD_TARGET" == production ]]; then
+            test "$branch" = main
+            if ! jq -e '(.result|has("source")) and (.result.source == null or
+              (.result.source.type == "github" and .result.source.config.production_deployments_enabled == false
+               and .result.source.config.owner == "kdelaval37-pixel" and .result.source.config.repo_name == "VSV"))' <<<"$config" >/dev/null; then
+              echo 'Publication automatique GitHub de Cloudflare active ou liaison non vérifiable.'
+              exit 1
+            fi
+          fi
+          printf 'VSV_PAGES_BRANCH=%s\n' "$branch" >> "$GITHUB_ENV"
+      - name: Sauvegarder, appliquer et vérifier les migrations TEST
+        if: github.ref_name != 'main'
+        env:
+          VSV_TEST_DATABASE_URL: ${{ secrets.VSV_TEST_DATABASE_URL }}
+        run: |
+          node --input-type=module <<'JS'
+          try {
+            const u = new URL(process.env.VSV_TEST_DATABASE_URL);
+            const valid = ['postgres:', 'postgresql:'].includes(u.protocol)
+              && u.password && u.port === '5432' && u.pathname === '/postgres'
+              && [...u.searchParams.keys()].every(k => k === 'sslmode')
+              && (!u.searchParams.has('sslmode') || u.searchParams.get('sslmode') === 'require')
+              && ((u.hostname === 'aws-0-eu-west-2.pooler.supabase.com'
+                && u.username === 'postgres.grgvwyedfrxnwhgdqpoj')
+                || (u.hostname === 'db.grgvwyedfrxnwhgdqpoj.supabase.co' && u.username === 'postgres'));
+            if (!valid) throw Error();
+          } catch {
+            console.error('URI PostgreSQL absente ou cible différente de VSV-TEST.');
+            process.exit(1);
+          }
+          JS
+          # Keep the private dump on the ephemeral runner, outside the build and artifacts.
+          umask 077
+          if ! server_version=$(PGSSLMODE=require psql -XAtq -v ON_ERROR_STOP=1 --dbname="$VSV_TEST_DATABASE_URL" \
+            -c 'show server_version_num' 2>"$RUNNER_TEMP/vsv-connection.log"); then
+            echo 'Connexion PostgreSQL TEST impossible. Migration arrêtée.'
+            exit 1
+          fi
+          [[ "$server_version" =~ ^[0-9]{6}$ ]]
+          test "$((server_version / 10000))" -le 17
+          export PGSSLMODE=require
+          if ! /usr/lib/postgresql/17/bin/pg_dump -Fc --schema=public --dbname="$VSV_TEST_DATABASE_URL" \
+            >"$RUNNER_TEMP/vsv-before.dump" 2>"$RUNNER_TEMP/vsv-dump.log"; then
+            if grep -Eqi 'permission denied|must be owner' "$RUNNER_TEMP/vsv-dump.log"; then
+              echo 'Cause : droits insuffisants sur le schéma applicatif.'
+            elif grep -Eqi 'could not (connect|translate)|connection to server|password authentication failed|tenant or user not found' "$RUNNER_TEMP/vsv-dump.log"; then
+              echo 'Cause : connexion du client pg_dump impossible.'
+            elif grep -Eqi 'docker:|executable file not found' "$RUNNER_TEMP/vsv-dump.log"; then
+              echo 'Cause : démarrage du client de sauvegarde impossible.'
+            fi
+            echo 'Sauvegarde SQL TEST en échec. Migration arrêtée.'
+            exit 1
+          fi
+          /usr/lib/postgresql/17/bin/pg_restore --list "$RUNNER_TEMP/vsv-before.dump" >"$RUNNER_TEMP/vsv-dump.list"
+          grep -q 'vsv_association_items' "$RUNNER_TEMP/vsv-dump.list"
+          echo 'Catalogue de la sauvegarde SQL TEST vérifié.'
+          if ! PGSSLMODE=require psql -X -q -v ON_ERROR_STOP=1 --dbname="$VSV_TEST_DATABASE_URL" \
+            -f "$RUNNER_TEMP/vsv-release.sql" >"$RUNNER_TEMP/vsv-sql.log" 2>&1; then
+            echo 'Migration TEST en échec. Journal SQL masqué pour protéger les données de connexion.'
+            exit 1
+          fi
+          test "$(PGSSLMODE=require psql -XAtq -v ON_ERROR_STOP=1 --dbname="$VSV_TEST_DATABASE_URL" \
+            -c "select to_regprocedure('public.vsv_capture_proposal_author()') is not null" 2>/dev/null)" = t
+      - name: Appliquer les migrations et vérifier la conservation en production
+        if: github.ref_name == 'main'
+        env:
+          VSV_PRODUCTION_DATABASE_URL: ${{ secrets.VSV_PRODUCTION_DATABASE_URL }}
+          VSV_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VSV_SUPABASE_PUBLISHABLE_KEY }}
+          VSV_PRODUCTION_BACKUP_RECEIPT: ${{ vars.VSV_PRODUCTION_BACKUP_RECEIPT }}
+        run: |
+          node scripts/production-release.mjs verify
+          umask 077
+          if ! PGSSLMODE=require psql -X -q -v ON_ERROR_STOP=1 --dbname="$VSV_PRODUCTION_DATABASE_URL" \
+            -f "$RUNNER_TEMP/vsv-release.sql" >"$RUNNER_TEMP/vsv-production-sql.log" 2>&1; then
+            echo 'Échec de la transaction de production. API et site arrêtés.'
+            exit 1
+          fi
+          test "$(PGSSLMODE=require psql -XAtq -v ON_ERROR_STOP=1 --dbname="$VSV_PRODUCTION_DATABASE_URL" \
+            -c "select to_regprocedure('public.vsv_capture_proposal_author()') is not null" 2>/dev/null)" = t
+          awk 'match($0, /(Déjà installée|Appliquée) : [0-9]{12}_[a-z_]+[.]sql/) {
+            print "- " substr($0, RSTART, RLENGTH)
+          }' "$RUNNER_TEMP/vsv-production-sql.log" >> "$GITHUB_STEP_SUMMARY"
+          echo 'Empreintes des données préexistantes contrôlées dans la transaction SQL.' >> "$GITHUB_STEP_SUMMARY"
+      - name: Déployer et vérifier vsv-api
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ github.ref_name == 'main' && secrets.VSV_PRODUCTION_SUPABASE_ACCESS_TOKEN || (github.ref_name != 'main' && secrets.SUPABASE_ACCESS_TOKEN) }}
+        run: |
+          test -n "$SUPABASE_ACCESS_TOKEN"
+          if ! supabase functions deploy vsv-api --project-ref "$VSV_PROJECT_REF" --no-verify-jwt --use-api \
+            >"$RUNNER_TEMP/vsv-api.log" 2>&1; then
+            echo 'Déploiement Edge Function refusé ou en échec.'
+            exit 1
+          fi
+          code=$(curl -sS --max-time 15 -o "$RUNNER_TEMP/api-response" -w '%{http_code}' \
+            -H "Origin: https://$VSV_SITE_HOST" -H 'Content-Type: application/json' \
+            --data '{"action":"association","op":"profile"}' "$VSV_SUPABASE_URL/functions/v1/vsv-api")
+          test "$code" = 401
+          jq -e '.message == "Connexion requise."' "$RUNNER_TEMP/api-response" >/dev/null
+          code=$(curl -sS --max-time 15 -o /dev/null -w '%{http_code}' \
+            -H "Origin: https://$VSV_SITE_HOST" -H 'Content-Type: application/json' \
+            --data '{"action":"request-invitation","email":""}' "$VSV_SUPABASE_URL/functions/v1/vsv-api")
+          test "$code" = 202
+      - name: Construire le site
+        env:
+          VSV_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VSV_SUPABASE_PUBLISHABLE_KEY }}
+        run: |
+          npm run build:pages
+          jq -e --arg sha "${GITHUB_SHA:0:10}" --arg target "$VSV_VERSION_TARGET" '.target == $target and .commit == $sha' dist/build-manifest.json >/dev/null
+      - name: Publier dans le projet Pages vérifié
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ github.ref_name == 'main' && secrets.VSV_PRODUCTION_CLOUDFLARE_API_TOKEN || (github.ref_name != 'main' && secrets.CLOUDFLARE_API_TOKEN) }}
+        run: |
+          if ! npx --yes wrangler@4.65.0 pages deploy dist --project-name="$VSV_PAGES_PROJECT" --branch="$VSV_PAGES_BRANCH" \
+            >"$RUNNER_TEMP/vsv-pages.log" 2>&1; then
+            echo 'Publication Pages refusée ou en échec.'
+            exit 1
+          fi
+      - name: Vérifier la version canonique et le portail
+        run: |
+          expected=$(jq -r .id dist/version.json)
+          for attempt in {1..12}; do
+            if curl -fsS --max-time 10 "${VSV_SITE_URL}version.json?run=${GITHUB_RUN_ID}-${attempt}" |
+              jq -e --arg id "$expected" --arg target "$VSV_VERSION_TARGET" '.target == $target and .id == $id' >/dev/null; then
+              curl -fsS --max-time 15 "${VSV_SITE_URL}?run=${GITHUB_RUN_ID}" >"$RUNNER_TEMP/vsv-index.html"
+              grep -q 'data-nav="suivi-ca"' "$RUNNER_TEMP/vsv-index.html"
+              curl -fsS --max-time 15 "${VSV_SITE_URL}src/shared/config.js?run=${GITHUB_RUN_ID}" >"$RUNNER_TEMP/vsv-cloud-config.js"
+              grep -Fq "$VSV_SUPABASE_URL" "$RUNNER_TEMP/vsv-cloud-config.js"
+              if [[ "$VSV_BUILD_TARGET" == production ]]; then
+                ! grep -Fq 'grgvwyedfrxnwhgdqpoj.supabase.co' "$RUNNER_TEMP/vsv-cloud-config.js"
+              fi
+              echo "Version hébergée vérifiée : $expected ($VSV_SITE_HOST)" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'La version attendue ne répond pas sur le site canonique VSV-TEST.'
+          exit 1

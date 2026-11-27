@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import {execFileSync} from 'node:child_process';
+import {mkdir,readFile,rm} from 'node:fs/promises';
+import {extname,resolve} from 'node:path';
+import {chromium} from 'playwright';
+import {serveShared} from '../helpers/shared-http.js';
+import {A,B,ADMIN,OUT} from '../helpers/shared-fixture.js';
+import {rpc,canEdit,query} from '../sql/local-postgres.mjs';
+import {navigate} from './navigation.mjs';
+
+const captures=process.env.VSV_ASSOCIATION_CAPTURES || '/tmp/vsv-association-captures';
+const env={...process.env,VSV_BUILD_TARGET:'test',
+  VSV_SUPABASE_URL:'https://grgvwyedfrxnwhgdqpoj.supabase.co',
+  VSV_SITE_URL:'https://vsv-test.pages.dev/',VSV_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fictif'};
+execFileSync(process.execPath,['scripts/build-pages.mjs'],{env,stdio:'inherit'});
+const root=resolve('dist');
+const server=http.createServer(async(req,res)=>{
+  try{
+    const path=resolve(root,'.'+(req.url.split('?')[0]==='/'?'/index.html':req.url.split('?')[0]));
+    assert.ok(path.startsWith(root+'/'));
+    const type={'.html':'text/html','.js':'text/javascript','.css':'text/css','.png':'image/png'}[extname(path)];
+    res.writeHead(200,{'Content-Type':type||'application/octet-stream'});
+    res.end(await readFile(path));
+  }catch{
+    if(!res.headersSent)res.writeHead(404);
+    res.end();
+  }
+});
+await new Promise(done=>server.listen(0,'127.0.0.1',done));
+const base='http://127.0.0.1:'+server.address().port;
+process.env.VSV_TEST_URL=base;
+const service=await serveShared({port:0,configure(fixture,users){
+  users.set('dual@example.invalid',OUT);
+  fixture.users.set(OUT,{user_id:OUT,technical_admin:true,active:true});
+  fixture.db.canEditAg=canEdit;
+  fixture.db.associationActions=async actor=>JSON.parse(await query(`select public.vsv_association_actions('${actor}')`));
+  fixture.db.association=async(actor,input)=>rpc(actor,input);
+}});
+const browser=await chromium.launch({headless:true,executablePath:process.env.VSV_BROWSER_EXECUTABLE||'/usr/bin/chromium',args:['--no-sandbox']});
+const errors=[];
+async function login(email,width=1366){
+  const context=await browser.newContext({viewport:{width,height:width===390?844:900}});
+  await context.addInitScript(url=>{
+    globalThis.__VSV_TEST_CONFIG__={url,key:'fictif',redirect:location.origin+'/'};
+  },service.url);
+  const page=await context.newPage();
+  page.on('pageerror',error=>errors.push(error.message));
+  page.on('dialog',dialog=>dialog.accept());
+  await page.goto(base+'/?partage=1');
+  await page.locator('[name=email]').fill(email);
+  await page.locator('[name=password]').fill('fictif-password');
+  await page.locator('#auth-form button').click();
+  await page.locator('#shared-toolbar').waitFor();
+  return page;
+}
+
+async function portal(page){
+  await navigate(page,'propositions');
+  await page.getByRole('heading',{name:'Propositions',exact:true}).waitFor();
+}
+async function checkVoteGeometry(page,theme){
+  await page.emulateMedia({colorScheme:theme});
+  const choices=page.locator('.vote-choices');
+  const radios=choices.getByRole('radio');
+  await radios.last().waitFor();
+  const size=locator=>locator.evaluateAll(elements=>elements.map(el=>{
+    const rect=el.getBoundingClientRect();
+    return [rect.width,rect.height,rect.top-el.closest('.vote-choices').getBoundingClientRect().top];
+  }));
+  const before=await size(radios);
+  const labels=await size(choices.locator('label'));
+  assert.equal(before.length,2);
+  assert.deepEqual(before[0],before[1]);
+  assert.deepEqual(labels[0],labels[1]);
+  assert.ok(labels[0][1]>=44);
+  await choices.locator('label').first().click();
+  assert.ok(await radios.first().isChecked());
+  assert.equal(await radios.first().evaluate(el=>getComputedStyle(el).boxShadow),'none');
+  assert.deepEqual(await size(radios),before);
+  await page.keyboard.press('Tab');
+  await radios.first().focus();
+  assert.ok(await radios.first().evaluate(el=>el.matches(':focus-visible')&&getComputedStyle(el).outlineStyle!=='none'));
+  await page.keyboard.press('Space');
+  assert.deepEqual(await size(radios),before);
+  await page.keyboard.press('ArrowRight');
+  assert.ok(await radios.last().isChecked());
+  assert.deepEqual(await size(radios),before);
+  assert.deepEqual(await size(choices.locator('label')),labels);
+}
+
+const recorded=async(actor,title)=>(await rpc(actor,{op:'list'})).items.find(i=>i.content.title===title);
+try{
+  await mkdir(captures,{recursive:true});
+  const member=await login('a@example.invalid',390);
+  await navigate(member,'convocations');
+  assert.equal(await member.locator('#notice-new').isVisible(),false);
+  await navigate(member,'pvs');
+  assert.equal(await member.locator('#new-pv').isVisible(),false);
+  await portal(member);
+  assert.equal(await member.locator('[data-nav=fonctions]').isVisible(),false);
+  await navigate(member,'commissions');
+  await member.getByRole('heading',{name:'Commissions et groupes',exact:true}).first().waitFor();
+  await portal(member);
+  await member.getByRole('button',{name:'Proposer un projet',exact:true}).click();
+  const title='Balade associative fictive';
+  await member.getByLabel('Nom du projet').fill(title);
+  await member.getByLabel('But',{exact:true}).fill('Préparer une activité test');
+  await member.getByLabel('Description',{exact:true}).fill('Un parcours au départ du local fictif.');
+  await member.getByRole('button',{name:'Enregistrer le brouillon'}).click();
+  await member.getByText('Enregistré sur le serveur.',{exact:true}).waitFor();
+  const draft=await recorded(A,title);
+  assert.equal(draft.opened_at,null);
+
+  await member.locator('[name=attachment]').setInputFiles({name:'invalide.txt',mimeType:'text/plain',buffer:Buffer.from('fictif')});
+  await member.getByRole('button',{name:'Joindre le fichier'}).click();
+  await member.getByText(/Format de fichier refusé/).waitFor();
+  await member.locator('[name=attachment]').setInputFiles({name:'fictif.pdf',mimeType:'application/pdf',buffer:Buffer.from('%PDF-1.4')});
+  await member.getByRole('button',{name:'Joindre le fichier'}).click();
+  await member.getByRole('button',{name:'fictif.pdf',exact:true}).waitFor();
+  assert.equal((await recorded(A,title)).files.length,1);
+  await member.getByRole('button',{name:'Soumettre au CA'}).click();
+  await member.getByText('En cours de traitement',{exact:true}).waitFor();
+  assert.equal((await recorded(A,title)).duration_hours,72);
+  assert.ok(await member.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await member.screenshot({path:captures+'/adherent-mobile.png'});
+
+  const board=await login('b@example.invalid');
+  await navigate(board,'convocations');
+  assert.equal(await board.locator('#notice-new').isVisible(),true);
+  await portal(board);
+  await navigate(board,'suivi-ca');
+  await board.getByRole('button',{name:title,exact:true}).click();
+  await board.getByText('Proposé par : Fictif assoc-a',{exact:true}).first().waitFor();
+  await checkVoteGeometry(board,'light');
+  await board.getByRole('radio',{name:'Pour',exact:true}).check();
+  await board.getByRole('button',{name:'Enregistrer mon vote'}).click();
+  await board.getByText('Votre vote · Pour',{exact:true}).waitFor();
+  assert.equal((await recorded(B,title)).myVote.choice,'for');
+  await board.screenshot({path:captures+'/ca-vote-bureau.png'});
+
+  const technical=await login('admin@example.invalid');
+  await portal(technical);
+  await navigate(technical,'suivi-ca');
+  await technical.getByRole('button',{name:'Mandat ajouté après ouverture',exact:true}).waitFor();
+  await technical.getByRole('button',{name:title,exact:true}).click();
+  await technical.getByText('Ce vote est réservé aux membres du CA en exercice.').waitFor();
+  assert.equal(await technical.getByRole('button',{name:'Enregistrer mon vote'}).count(),0);
+  await technical.getByText('Diagnostic technique des bulletins',{exact:true}).click();
+  await technical.getByLabel('Motif de consultation').fill('Diagnostic navigateur fictif');
+  await technical.getByRole('button',{name:'Consulter les bulletins'}).click();
+  await technical.locator('pre').filter({hasText:'assoc-b · Pour'}).waitFor();
+  assert.equal(await query("select count(*) from public.vsv_association_audit where event='diagnostic' and detail->>'reason'='Diagnostic navigateur fictif'"),'1');
+  await technical.screenshot({path:captures+'/administration-technique.png'});
+
+  const dual=await login('dual@example.invalid',768);
+  await portal(dual);
+  await navigate(dual,'suivi-ca');
+  await dual.getByRole('button',{name:title,exact:true}).click();
+  await dual.getByRole('radio',{name:'Contre',exact:true}).check();
+  assert.equal(await dual.getByLabel(/Justification/).getAttribute('required'),'');
+  await dual.getByLabel(/Justification/).fill('Besoin à confirmer');
+  await dual.getByRole('button',{name:'Enregistrer mon vote'}).click();
+  await dual.getByText('Votre vote · Contre · Besoin à confirmer',{exact:true}).waitFor();
+  await dual.getByText('Vote enregistré sur le serveur.',{exact:true}).waitFor();
+  assert.equal((await recorded(OUT,title)).myVote.choice,'against');
+  await dual.getByLabel(/Justification/).fill('Besoin confirmé après examen');
+  await dual.getByRole('button',{name:'Modifier mon vote'}).click();
+  await dual.getByText('Votre vote · Contre · Besoin confirmé après examen',{exact:true}).waitFor();
+  assert.equal((await recorded(OUT,title)).tally.voters,2);
+  await dual.getByText('Clôture anticipée du scrutin',{exact:true}).click();
+  await dual.getByLabel('Motif de clôture anticipée').fill('Les deux personnes habilitées ont voté');
+  await dual.getByRole('button',{name:'Clôturer par anticipation'}).click();
+  await dual.getByRole('button',{name:'Valider et envoyer la réponse'}).waitFor();
+  await dual.locator('select[name=decision]').selectOption('refused');
+  await dual.getByLabel('Réponse commune').fill('La proposition pourra être présentée à nouveau.');
+  await dual.getByLabel('Motif de la décision ou de la correction').fill('Décision collective fictive');
+  await dual.getByRole('button',{name:'Valider et envoyer la réponse'}).click();
+  await dual.getByText('Réponse du CA Refusé',{exact:false}).waitFor();
+  assert.equal((await recorded(A,title)).response.decision,'refused');
+  await dual.screenshot({path:captures+'/ca-et-administration-tablette.png'});
+
+  await member.getByRole('button',{name:'Actualiser',exact:true}).click();
+  await member.getByText('Réponse du CA Refusé',{exact:false}).waitFor();
+  await member.locator('#association-notifications').click();
+  await member.getByRole('button',{name:'Réponse du CA disponible',exact:true}).first().click();
+  await member.reload();
+  await member.getByRole('heading',{name:title,exact:true}).waitFor();
+  await navigate(member,'propositions');
+  await member.getByRole('heading',{name:'Propositions',exact:true}).waitFor();
+  await navigate(member,'publications');
+  await member.getByRole('heading',{name:'Publications',exact:true}).waitFor();
+  await navigate(member,'votes');
+  await member.getByRole('button',{name:'Proposer une publication',exact:true}).click();
+  const publication='Publication Facebook fictive';
+  await member.getByLabel('Titre interne').fill(publication);
+  await member.getByLabel('Texte exact').fill('Nous préparons une activité fictive.');
+  await member.getByLabel('Liens (un par ligne)').fill('https://example.invalid/video');
+  await member.getByRole('button',{name:'Enregistrer le brouillon'}).click();
+  await member.getByRole('button',{name:'Ouvrir le vote',exact:true}).click();
+  await checkVoteGeometry(member,'dark');
+  await member.getByRole('radio',{name:'Pour',exact:true}).check();
+  await member.getByRole('button',{name:'Enregistrer mon vote'}).click();
+  await member.getByText('Votre vote · Pour',{exact:true}).waitFor();
+  const ballot=await recorded(A,publication);
+  assert.equal(ballot.duration_hours,36);
+  assert.equal(ballot.myVote.choice,'for');
+  await query(`update public.vsv_association_items set deadline=clock_timestamp() where id='${ballot.id}'`);
+  await board.getByRole('button',{name:'Actualiser',exact:true}).click();
+  await board.getByRole('button',{name:publication,exact:true}).click();
+  await board.locator('select[name=decision]').selectOption('published');
+  await board.getByLabel('Date de publication').fill('2026-11-27');
+  await board.getByLabel('Lien de publication').fill('https://example.invalid/fictif');
+  await board.getByRole('button',{name:'Enregistrer le suivi'}).click();
+  await board.getByText(/Suivi du CA · Publiée manuellement/).waitFor();
+  assert.equal((await recorded(B,publication)).disposition.decision,'published');
+  await board.screenshot({path:captures+'/suivi-publication-bureau.png'});
+  await navigate(member,'publications');
+  await member.getByRole('button',{name:publication,exact:true}).waitFor();
+  await navigate(member,'votes');
+  await member.getByRole('button',{name:'Mes votes',exact:true}).click();
+  await member.getByRole('button',{name:publication,exact:true}).waitFor();
+  await member.locator('#association-notifications').click();
+  await member.getByRole('heading',{name:'Actions à traiter'}).waitFor();
+  await navigate(board,'fonctions');
+  await board.getByRole('heading',{name:'Fonctions et réglages',exact:true}).waitFor();
+  await navigate(technical,'settings');
+  await technical.getByRole('button',{name:'Administration technique',exact:true}).waitFor();
+  await technical.getByRole('button',{name:'Copies de travail',exact:true}).waitFor();
+  await navigate(technical,'association');
+  await technical.getByRole('button',{name:'Fichiers partagés',exact:true}).waitFor();
+  await board.goto(base+'/?partage=1#vie-associative/'+draft.id);
+  await board.getByRole('heading',{name:title,exact:true}).waitFor();
+  assert.match(new URL(board.url()).hash,/^#propositions\//);
+  assert.deepEqual(errors,[]);
+  console.log('Paquet VSV-TEST compilé : quatre profils, pièces et votes écrits dans PostgreSQL local ; captures dans '+captures);
+}finally{
+  await browser.close();
+  await service.close();
+  await new Promise(done=>server.close(done));
+  await rm('dist',{recursive:true,force:true});
+}

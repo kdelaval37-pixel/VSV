@@ -1,5 +1,7 @@
 # Passage du hub sur VSV officiel
 
+Pour la livraison associative et les déploiements automatiques, utiliser [LIVRAISON-AUTOMATIQUE-PRODUCTION.md](LIVRAISON-AUTOMATIQUE-PRODUCTION.md). Les étapes ci-dessous documentent le passage historique du hub.
+
 Cible : **VSV**, `https://vsv-byl.pages.dev/`, Supabase
 `zbbxhhtqcyryabfftbvq`. Le site TEST reste indépendant.
 Aucune réinitialisation ni copie de la base TEST : conserver les données officielles.
