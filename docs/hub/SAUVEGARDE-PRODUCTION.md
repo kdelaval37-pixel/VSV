@@ -1,18 +1,12 @@
 # Sauvegarder VSV officiel avant la fusion
 
-## Les trois réglages supplémentaires
+## Accès et couverture
 
-Dans **Settings → Environments → VSV-PRODUCTION**, conserver les accès existants. GitHub a déjà confirmé les deux règles exactes `main` et `release/vsv-association-production`. Retirer la règle de livraison après avoir récupéré et vérifié l’archive.
+Configurer une seule fois les [accès de la livraison](LIVRAISON-AUTOMATIQUE-PRODUCTION.md). Le workflow collecte en mémoire les URL et paramètres Auth, les réglages SMTP non secrets, le périmètre et les limites des buckets, le déploiement Edge et sa source, ainsi que les paramètres Pages. Le fichier `configuration.json` existe uniquement dans le dossier temporaire privé du runner et dans l’archive age. L’ancien secret à composer manuellement `VSV_BACKUP_CONFIGURATION_JSON` et le jeton de session `VSV_BACKUP_STORAGE_SESSION_TOKEN` ne sont plus utilisés.
 
-| Réglage | Valeur |
-| --- | --- |
-| Variable `VSV_BACKUP_AGE_RECIPIENT` | Clé **publique** age qui commence par `age1`, générée sur l’ordinateur qui récupérera l’archive. La clé privée reste sur cet ordinateur. |
-| Secret `VSV_BACKUP_STORAGE_SESSION_TOKEN` | Jeton d’accès d’une session Supabase récente du projet `zbbxhhtqcyryabfftbvq`. Le compte doit pouvoir lire chaque objet inventorié dans Storage, y compris dans `vsv-private` et `vsv-private-admin`. Le workflow utilise le droit **SELECT** sur `storage.objects` via les politiques en place, et n’effectue que des requêtes GET authentifiées. Il réutilise `VSV_SUPABASE_PUBLISHABLE_KEY`. |
-| Secret `VSV_BACKUP_CONFIGURATION_JSON` | Inventaire JSON privé de la configuration officielle, limité à 48 Kio par GitHub. Voir son contenu ci-dessous. |
+La connexion PostgreSQL du projet officiel doit pouvoir lire les lignes protégées par RLS des schémas `public`, `auth` et `storage`. Le workflow utilise PostgreSQL 17 et un instantané en lecture seule. Le compte Auth dédié à la sauvegarde lit les fichiers des deux buckets VSV et ne dispose d’aucun droit VSV. Un nouveau bucket contenant des fichiers nécessite une révision explicite du périmètre de sauvegarde.
 
-Le rôle de `VSV_PRODUCTION_DATABASE_URL` doit pouvoir lire tous les enregistrements des schémas `public`, `auth` et `storage`, y compris ceux protégés par RLS. Le workflow utilise PostgreSQL 17, un instantané partagé et une transaction en lecture seule. Les enregistrements source, les droits et les services restent intacts. La session Storage doit rester valide pendant la copie. Si l’identité ne voit aucun objet d’un bucket sensible, utiliser une identité de sauvegarde autorisée via une politique **SELECT** ciblée. Les clés S3, AWS et la clé `service_role` peuvent rester hors du workflow.
-
-Le JSON de configuration contient `project: "zbbxhhtqcyryabfftbvq"` et cinq objets non vides : `auth` (origines, redirections et fournisseurs), `storage` (buckets, politiques et réglages hors SQL), `edge` (version, emplacement du code récupérable, réglages), `cloudflare` (projet, domaines, build, déploiement courant et retour arrière) et `secretRecovery` (références privées permettant de retrouver les valeurs nécessaires à une reprise). Inclure les tâches externes utilisées. Les valeurs des secrets que les plateformes ne permettent pas de relire doivent rester dans un coffre privé accessible à l’exploitant. Le workflow vérifie l’intégrité et la lisibilité de cet inventaire et ne réactive aucun fournisseur. Vérifier séparément la récupération des valeurs référencées avant d’attester la couverture de configuration.
+Les valeurs des secrets restent au coffre de l’exploitant. Conserver la clé age, les identifiants SMTP éventuellement utilisés, les secrets de fournisseurs Auth externes, les secrets Edge et des connecteurs (en particulier la clé de chiffrement si elle est configurée), les valeurs des secrets Pages et les accès renouvelables GitHub. Voir les références de récupération dans l’archive. Une configuration archivée permet de retrouver les emplacements des secrets, sans récupérer leurs valeurs depuis GitHub.
 
 ## Installer age et préparer la clé
 
@@ -27,7 +21,7 @@ Copier **uniquement** la ligne publique `age1…` dans la variable GitHub. Conse
 
 ## Lancement volontaire après autorisation
 
-Un commit de tête intitulé exactement `Inventorier VSV en lecture seule` active uniquement le travail `inventory`. Il compte les objets du projet officiel via PostgreSQL, contrôle leurs métadonnées et lit les réglages accessibles des API Supabase et Cloudflare. Le résumé contient des agrégats et des champs de configuration sélectionnés. Il exclut les noms de fichiers, les valeurs des secrets et les données des comptes. Ce contrôle ne télécharge aucun objet et n’atteste ni l’accès individuel aux fichiers ni la récupération de la configuration.
+Un commit de tête intitulé exactement `Inventorier VSV en lecture seule` active uniquement le travail `inventory`. Il vérifie le périmètre SQL, les accès aux API de configuration et le téléchargement de la source Edge en mémoire. Seuls les résultats des contrôles apparaissent dans les journaux. Il ne télécharge aucun fichier Storage, ne crée pas de sauvegarde et ne vérifie pas la restauration.
 
 GitHub exige le fichier sur la branche par défaut pour **Run workflow**. GitHub a déjà enregistré le workflow via un push sur la branche de livraison et ignoré ce premier push de préparation. Le lancement explicite utilise un commit vide avec le message exact ci-dessous, ce qui conserve l’arbre Git du candidat :
 
@@ -62,4 +56,4 @@ Le runner vérifie le chiffrement par un déchiffrement avec une seconde identit
 - **Fichiers Storage** — Copie des octets de l’inventaire SQL, avec contrôle de taille et ETag à la lecture et SHA-256 à la récupération. Un objet non lisible, manquant ou modifié interrompt la sauvegarde. L’essai récupère les fichiers sur disque, sans recréer les buckets Supabase.
 - **Configuration** — Copie incluse dans l’archive et contrôlée par empreinte. La reconstruction des fournisseurs, des secrets référencés et des services externes reste une vérification distincte.
 
-Aucune attestation `VSV_PRODUCTION_BACKUP_RECEIPT` n’est créée par le workflow. L’attestation pourra être renseignée après une sauvegarde réelle réussie, le déchiffrement propriétaire et la vérification de la couverture requise.
+Pour la qualification initiale, déchiffrer l’archive avec la clé du propriétaire, puis copier la clé publique qualifiée dans la variable GitHub `VSV_BACKUP_AGE_VERIFIED_RECIPIENT`. Les publications suivantes exigent cette même clé publique et exécutent la sauvegarde et tous les contrôles dans le job qui effectue la publication.

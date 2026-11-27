@@ -1,9 +1,16 @@
 name: Déployer VSV
 on:
   push:
-    branches: [feature/fonctions-associatives-votes, main]
+    branches: [feature/fonctions-associatives-votes]
     paths: ['.github/workflows/vsv-test.yml', 'src/**', 'index.html', 'supabase/**', 'scripts/**', 'tests/**', 'package*.json']
   workflow_dispatch:
+    inputs:
+      test_sha:
+        description: Commit complet validé et servi sur VSV-TEST (production uniquement)
+        type: string
+      test_version:
+        description: Identifiant de version VSV-TEST validée (production uniquement)
+        type: string
 permissions:
   contents: read
 concurrency:
@@ -14,10 +21,10 @@ defaults:
     shell: bash
 jobs:
   deploy:
-    if: github.repository == 'kdelaval37-pixel/VSV' && (github.ref == 'refs/heads/feature/fonctions-associatives-votes' || github.ref == 'refs/heads/main')
+    if: github.repository == 'kdelaval37-pixel/VSV' && (github.ref == 'refs/heads/feature/fonctions-associatives-votes' || (github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'))
     environment: ${{ github.ref_name == 'main' && 'VSV-PRODUCTION' || 'VSV-TEST' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 120
     env:
       VSV_BUILD_TARGET: ${{ github.ref_name == 'main' && 'production' || 'test' }}
       VSV_SITE_URL: ${{ github.ref_name == 'main' && 'https://vsv-byl.pages.dev/' || 'https://vsv-test.pages.dev/' }}
@@ -30,16 +37,26 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
       - uses: supabase/setup-cli@v1
         with:
           version: 2.75.0
+      - name: Exiger la version exacte validée sur VSV-TEST
+        if: github.ref_name == 'main'
+        env:
+          VSV_VALIDATED_TEST_SHA: ${{ inputs.test_sha }}
+          VSV_VALIDATED_TEST_VERSION: ${{ inputs.test_version }}
+        run: node scripts/production-release.mjs candidate
       - name: Tester la version
         run: |
           npm ci
           npm test
+          if [[ "$VSV_BUILD_TARGET" == production ]]; then
+            python3 -B tests/production-backup-configuration.py
+          fi
           VSV_BUILD_TARGET=test VSV_BROWSER_EXECUTABLE="$(command -v google-chrome || command -v chromium)" VSV_ASSOCIATION_BROWSER=1 npm run test:sql
           if [[ "$VSV_BUILD_TARGET" == production ]]; then
             node scripts/prepare-production.mjs
@@ -47,13 +64,6 @@ jobs:
           else
             node --input-type=module -e "import {upgradeSql} from './scripts/prepare-global.mjs'; process.stdout.write(await upgradeSql());" > "$RUNNER_TEMP/vsv-release.sql"
           fi
-      - name: Vérifier la sauvegarde de production
-        if: github.ref_name == 'main'
-        env:
-          VSV_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VSV_SUPABASE_PUBLISHABLE_KEY }}
-          VSV_PRODUCTION_DATABASE_URL: ${{ secrets.VSV_PRODUCTION_DATABASE_URL }}
-          VSV_PRODUCTION_BACKUP_RECEIPT: ${{ vars.VSV_PRODUCTION_BACKUP_RECEIPT }}
-        run: node scripts/production-release.mjs verify
       - name: Vérifier les accès Supabase de production
         if: github.ref_name == 'main'
         env:
@@ -66,6 +76,7 @@ jobs:
           curl -fsS --max-time 25 -o /dev/null \
             -H "apikey: $VSV_SUPABASE_PUBLISHABLE_KEY" "$VSV_SUPABASE_URL/auth/v1/settings"
       - name: Installer le client PostgreSQL 17
+        if: github.ref_name != 'main'
         run: |
           curl -fsS --max-time 30 https://www.postgresql.org/media/keys/ACCC4CF8.asc >"$RUNNER_TEMP/postgresql.asc"
           fingerprint=$(gpg --show-keys --with-colons "$RUNNER_TEMP/postgresql.asc" | awk -F: '$1=="fpr" && !seen++ {print $10}')
@@ -97,6 +108,34 @@ jobs:
             fi
           fi
           printf 'VSV_PAGES_BRANCH=%s\n' "$branch" >> "$GITHUB_ENV"
+      - uses: ./.github/actions/production-backup-tools
+        if: github.ref_name == 'main'
+      - name: Sauvegarder et vérifier la récupération de VSV avant la migration
+        if: github.ref_name == 'main'
+        env:
+          VSV_PRODUCTION_DATABASE_URL: ${{ secrets.VSV_PRODUCTION_DATABASE_URL }}
+          VSV_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VSV_SUPABASE_PUBLISHABLE_KEY }}
+          VSV_BACKUP_STORAGE_EMAIL: ${{ secrets.VSV_BACKUP_STORAGE_EMAIL }}
+          VSV_BACKUP_STORAGE_PASSWORD: ${{ secrets.VSV_BACKUP_STORAGE_PASSWORD }}
+          VSV_BACKUP_SUPABASE_ACCESS_TOKEN: ${{ secrets.VSV_BACKUP_SUPABASE_ACCESS_TOKEN }}
+          VSV_PRODUCTION_CLOUDFLARE_API_TOKEN: ${{ secrets.VSV_PRODUCTION_CLOUDFLARE_API_TOKEN }}
+          VSV_BACKUP_CLOUDFLARE_API_TOKEN: ${{ secrets.VSV_BACKUP_CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+          VSV_BACKUP_AGE_RECIPIENT: ${{ vars.VSV_BACKUP_AGE_RECIPIENT }}
+          VSV_BACKUP_AGE_VERIFIED_RECIPIENT: ${{ vars.VSV_BACKUP_AGE_VERIFIED_RECIPIENT }}
+        run: |
+          node scripts/production-release.mjs backup-target
+          umask 077
+          /usr/bin/python3 scripts/backup-production.py
+      - name: Publier la seule archive age vérifiée avant toute migration
+        if: github.ref_name == 'main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: vsv-production-chiffre-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/vsv-encrypted-backup/vsv-production.tar.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
       - name: Sauvegarder, appliquer et vérifier les migrations TEST
         if: github.ref_name != 'main'
         env:
@@ -155,9 +194,9 @@ jobs:
         env:
           VSV_PRODUCTION_DATABASE_URL: ${{ secrets.VSV_PRODUCTION_DATABASE_URL }}
           VSV_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VSV_SUPABASE_PUBLISHABLE_KEY }}
-          VSV_PRODUCTION_BACKUP_RECEIPT: ${{ vars.VSV_PRODUCTION_BACKUP_RECEIPT }}
         run: |
-          node scripts/production-release.mjs verify
+          node scripts/production-release.mjs database-target
+          test -s "$RUNNER_TEMP/vsv-encrypted-backup/vsv-production.tar.age"
           umask 077
           if ! PGSSLMODE=require psql -X -q -v ON_ERROR_STOP=1 --dbname="$VSV_PRODUCTION_DATABASE_URL" \
             -f "$RUNNER_TEMP/vsv-release.sql" >"$RUNNER_TEMP/vsv-production-sql.log" 2>&1; then
@@ -223,5 +262,5 @@ jobs:
             fi
             sleep 10
           done
-          echo 'La version attendue ne répond pas sur le site canonique VSV-TEST.'
+          echo 'La version attendue ne répond pas sur le site canonique attendu.'
           exit 1

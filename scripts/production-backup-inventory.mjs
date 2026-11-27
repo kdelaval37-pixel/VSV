@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
-import { checkProductionDatabase, productionProject, productionSite } from './production-release.mjs';
+import { checkProductionDatabase } from './production-release.mjs';
 
 // Keep identifiers of objects, other buckets and database errors out of Actions logs.
 const storageQuery = `
@@ -58,73 +58,13 @@ function inventoryStorage(databaseUrl) {
   }
 }
 
-async function readConfiguration(url, token, selectFields) {
-  if (!token) return { status: 'Jeton indisponible' };
-  try {
-    const response = await fetch(url, {
-      method: 'GET',
-      headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' },
-      redirect: 'error',
-      signal: AbortSignal.timeout(20_000),
-    });
-    if (!response.ok) return { status: `HTTP ${response.status}` };
-    return { status: 'Vérifié', ...selectFields(await response.json()) };
-  } catch {
-    return { status: 'Réponse indisponible ou cible inattendue' };
-  }
+const storage = inventoryStorage(process.env.VSV_PRODUCTION_DATABASE_URL);
+const compatible = storage.status === 'Vérifié' && storage.otherObjects === 0 && storage.orphanObjects === 0
+  && storage.knownBuckets.length === 2
+  && storage.knownBuckets.every(bucket => !bucket.public && bucket.invalidMetadata === 0 && bucket.invalidPaths === 0);
+const status = compatible ? 'OK' : 'Inventaire SQL incomplet ou fichiers hors périmètre de lecture';
+console.log(`PostgreSQL et périmètre Storage : ${status}`);
+if (process.env.GITHUB_STEP_SUMMARY) {
+  appendFileSync(process.env.GITHUB_STEP_SUMMARY, `- PostgreSQL et périmètre Storage : ${status}\n`);
 }
-
-function authSummary(config) {
-  if (typeof config.site_url !== 'string') throw Error();
-  const providers = ['email', 'phone', 'google', 'github', 'azure', 'apple', 'facebook', 'saml'];
-  return {
-    officialSite: config.site_url.replace(/\/$/, '') === productionSite.replace(/\/$/, ''),
-    redirectCount: typeof config.uri_allow_list === 'string' ? config.uri_allow_list.split(',').filter(value => value.trim()).length : null,
-    jwtLifetimeSeconds: Number.isInteger(config.jwt_exp) ? config.jwt_exp : null,
-    enabledProviders: providers.filter(provider => config[`external_${provider}_enabled`] === true),
-    smtpConfigured: Boolean(config.smtp_host),
-  };
-}
-
-function edgeSummary(config) {
-  if (config.slug !== 'vsv-api') throw Error();
-  return {
-    slug: config.slug,
-    version: Number.isInteger(config.version) ? config.version : null,
-    active: config.status === 'ACTIVE',
-    verifyJwt: typeof config.verify_jwt === 'boolean' ? config.verify_jwt : null,
-  };
-}
-
-function cloudflareSummary({ result }) {
-  if (result?.name !== 'vsv' || result.subdomain !== new URL(productionSite).hostname) throw Error();
-  const config = result.source?.config;
-  const autoDeploy = config?.production_deployments_enabled;
-  const deployment = result.canonical_deployment?.id;
-  return {
-    project: 'vsv',
-    site: productionSite,
-    main: result.production_branch === 'main',
-    githubRepository: config?.owner === 'kdelaval37-pixel' && config.repo_name === 'VSV',
-    autoDeploy: typeof autoDeploy === 'boolean' ? autoDeploy : null,
-    deployment: typeof deployment === 'string' && /^[a-f0-9-]{36}$/i.test(deployment) ? deployment : null,
-  };
-}
-
-const env = process.env;
-const accountId = env.CLOUDFLARE_ACCOUNT_ID || '';
-const managementApi = `https://api.supabase.com/v1/projects/${productionProject}`;
-const [auth, edge, cloudflare] = await Promise.all([
-  readConfiguration(`${managementApi}/config/auth`, env.VSV_PRODUCTION_SUPABASE_ACCESS_TOKEN, authSummary),
-  readConfiguration(`${managementApi}/functions/vsv-api`, env.VSV_PRODUCTION_SUPABASE_ACCESS_TOKEN, edgeSummary),
-  /^[a-f0-9]{32}$/i.test(accountId)
-    ? readConfiguration(`https://api.cloudflare.com/client/v4/accounts/${accountId}/pages/projects/vsv`, env.VSV_PRODUCTION_CLOUDFLARE_API_TOKEN, cloudflareSummary)
-    : { status: 'Compte Cloudflare indisponible' },
-]);
-const storage = inventoryStorage(env.VSV_PRODUCTION_DATABASE_URL);
-const report = { project: productionProject, storage, auth, edge, cloudflare };
-console.log(`VSV_INVENTORY ${JSON.stringify(report)}`);
-if (env.GITHUB_STEP_SUMMARY) {
-  appendFileSync(env.GITHUB_STEP_SUMMARY, `## Inventaire VSV en lecture seule\n\n\`\`\`json\n${JSON.stringify(report, null, 2)}\n\`\`\`\n`);
-}
-if (storage.status !== 'Vérifié') process.exitCode = 1;
+if (!compatible) process.exitCode = 1;

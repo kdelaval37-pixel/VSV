@@ -13,14 +13,15 @@ import tempfile
 import time
 import uuid
 from urllib.parse import quote
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import Request, build_opener
 
 import psycopg2
 from psycopg2 import sql
+from production_backup_configuration import (MANAGEMENT, NoRedirect, PROJECT, SECTIONS, StorageSession,
+                                             collect_configuration, read_edge_source, request_json)
 
-PROJECT = "zbbxhhtqcyryabfftbvq"
 SCHEMAS = ("public", "auth", "storage")
-CONFIG_SECTIONS = ("auth", "storage", "edge", "cloudflare", "secretRecovery")
+CONFIG_SECTIONS = SECTIONS
 SUMMARY = Path(os.environ.get("GITHUB_STEP_SUMMARY", "/dev/null"))
 
 
@@ -99,21 +100,20 @@ def export_database(root):
                      ("storage", "buckets"), ("storage", "objects")} <= found)
             cur.execute("SELECT rolname FROM pg_roles WHERE rolname<>'postgres' AND rolname !~ '^pg_' ORDER BY rolname")
             write_json(root / "roles.json", [row[0] for row in cur.fetchall()])
+            cur.execute("""SELECT id,name,public,file_size_limit,allowed_mime_types
+                           FROM storage.buckets ORDER BY id""")
+            buckets = [{"id": row[0], "name": row[1], "public": row[2],
+                        "fileSizeLimit": row[3], "allowedMimeTypes": row[4]} for row in cur.fetchall()]
             cur.execute("""SELECT bucket_id,name,metadata->>'eTag',metadata->>'size'
                            FROM storage.objects ORDER BY bucket_id,name""")
             objects = [{"bucket": row[0], "name": row[1], "etag": row[2],
                         "size": int(row[3])} for row in cur.fetchall()]
     write_json(root / "relations.json", relations)
-    return captured_at, objects
+    return captured_at, objects, buckets
 
 
 def safe_object_id(item):
     return hashlib.sha256(json.dumps([item["bucket"], item["name"]]).encode()).hexdigest()
-
-
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        return None
 
 
 def fetch_storage(item, opener, publishable, token):
@@ -148,6 +148,7 @@ def validate_config(path):
     configuration = json.loads(path.read_text(encoding="utf-8"))
     require(configuration.get("project") == PROJECT)
     require(all(isinstance(configuration.get(key), dict) and configuration[key] for key in CONFIG_SECTIONS))
+    require(configuration["secretRecovery"].get("valuesArchived") is False)
 
 
 def verify_postgres(root):
@@ -225,31 +226,44 @@ def main():
         # Check the recipient's checksum before opening a connection to production.
         with open(os.devnull, "rb") as empty:
             command(["age", "-r", recipient], stdin=empty)
-        publishable = os.environ["VSV_SUPABASE_PUBLISHABLE_KEY"]
-        require(bool(re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", publishable)))
-        token = os.environ["VSV_BACKUP_STORAGE_SESSION_TOKEN"]
-        require(bool(re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", token)))
         opener = build_opener(NoRedirect())
+        storage_session = StorageSession(os.environ, opener)
+        storage_session.access_token()
 
     with tempfile.TemporaryDirectory(prefix="vsv-private-", dir=os.environ["RUNNER_TEMP"]) as directory:
         work = Path(directory)
         export = work / "export"
         export.mkdir()
-        with stage("lecture de la configuration officielle fournie"):
+        with stage("collecte privée des réglages officiels par API"):
+            configuration, _ = collect_configuration(os.environ, opener=opener)
+            require(configuration is not None)
+            management_token = os.environ["VSV_BACKUP_SUPABASE_ACCESS_TOKEN"]
+            source, content_type = read_edge_source(opener, management_token)
+            edge_now = request_json(opener, f"{MANAGEMENT}/functions/vsv-api",
+                                    {"Authorization": f"Bearer {management_token}", "Accept": "application/json"})
+            edge = configuration["edge"]
+            require(edge_now.get("version") == edge["version"] and edge_now.get("ezbr_sha256") == edge.get("ezbr_sha256"))
+            edge["sourceArchive"] = {"file": "vsv-api.multipart", "contentType": content_type}
+            (export / "vsv-api.multipart").write_bytes(source)
+        with stage("instantané SQL en lecture seule des schémas public, auth et storage"):
+            captured, inventory, buckets = export_database(export)
+            require(configuration["storage"]["buckets"] == [
+                {key: bucket[key] for key in ("id", "name", "public")} for bucket in buckets
+            ])
+            configuration["storage"]["buckets"] = buckets
             config = export / "configuration.json"
-            configuration = json.loads(os.environ.pop("VSV_BACKUP_CONFIGURATION_JSON"))
             write_json(config, configuration)
             validate_config(config)
-        with stage("instantané SQL en lecture seule des schémas public, auth et storage"):
-            captured, inventory = export_database(export)
         with stage("copie et empreinte de chaque fichier Storage"):
-            copy_storage(export, inventory, lambda item: fetch_storage(item, opener, publishable, token))
+            copy_storage(export, inventory, lambda item: fetch_storage(
+                item, opener, storage_session.publishable, storage_session.access_token()))
         with stage("chiffrement age et vérification par déchiffrement local"):
             write_json(export / "manifest.json", {
                 "project": PROJECT, "capturedAt": captured, "tree": command(
                     ["git", "rev-parse", "HEAD^{tree}"], capture=True).decode().strip(),
                 "files": {name: file_hash(export / name) for name in (
-                    "database.dump", "relations.json", "roles.json", "configuration.json", "storage.json")},
+                    "database.dump", "relations.json", "roles.json", "configuration.json", "storage.json",
+                    "vsv-api.multipart")},
             })
             archive = work / "backup.tar"
             pack_archive(export, archive)
@@ -276,7 +290,7 @@ def main():
                          f"- SHA-256 du manifeste récupéré : `{file_hash(recovered / 'manifest.json')}`\n"
                          "- Base : restauration isolée de public, Auth et métadonnées Storage. Empreintes par table concordantes.\n"
                          "- Storage : octets récupérés et contrôlés sur tout l’inventaire SQL.\n"
-                         "- Configuration fournie : intégrité et lisibilité contrôlées. Les services externes restent inactifs.\n"
+                         "- Configuration collectée par API : intégrité et lisibilité contrôlées. Valeurs des secrets exclues.\n"
                          "- Propriétaires et privilèges : conservés dans le dump, non appliqués à l’instance isolée.\n"
                          "- Étape propriétaire : télécharger, comparer le SHA-256 et déchiffrer avec sa clé.\n")
 

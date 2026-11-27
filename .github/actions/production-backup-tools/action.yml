@@ -1,0 +1,16 @@
+name: Préparer la récupération VSV
+description: Installer PostgreSQL 17, le client Python et age sur le runner éphémère.
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        curl -fsS --max-time 30 https://www.postgresql.org/media/keys/ACCC4CF8.asc > "$RUNNER_TEMP/postgresql.asc"
+        fingerprint=$(gpg --show-keys --with-colons "$RUNNER_TEMP/postgresql.asc" | awk -F: '$1=="fpr" && !seen++ {print $10}')
+        test "$fingerprint" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
+        sudo install -m 0644 "$RUNNER_TEMP/postgresql.asc" /usr/share/keyrings/vsv-postgresql.asc
+        echo 'deb [signed-by=/usr/share/keyrings/vsv-postgresql.asc] https://apt.postgresql.org/pub/repos/apt noble-pgdg main' |
+          sudo tee /etc/apt/sources.list.d/vsv-postgresql.list >/dev/null
+        sudo apt-get update -qq
+        sudo apt-get install -y -qq postgresql-client-17 python3-psycopg2 age
+        docker pull postgres:17-alpine
