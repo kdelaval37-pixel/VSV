@@ -231,6 +231,7 @@ class StorageSession:
         require(re.fullmatch(r"sb_publishable_[A-Za-z0-9_-]+", self.publishable) and all(self.credentials.values()))
         self.expires = 0
         self.token = None
+        self.user = None
 
     def sign_in(self):
         return request_json(self.opener, f"{SUPABASE}/auth/v1/token?grant_type=password",
@@ -244,27 +245,84 @@ class StorageSession:
                                              session["access_token"]) and type(session.get("expires_in")) is int
                     and session["expires_in"] > 90)
             self.token = session["access_token"]
+            self.user = session["user"]
             self.expires = time.monotonic() + session["expires_in"]
         return self.token
 
 
-def prepare_storage_access(env, opener):
-    storage = StorageSession(env, opener)
-    actor = storage.sign_in()["user"]
+def storage_identity(storage, actor):
     require(actor.get("email", "").casefold() == storage.credentials["email"].casefold())
     identity = actor.get("id", "")
     require(bool(re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", identity)))
+    return identity
+
+
+def storage_psql(env, statement, capture=False):
     database = urlsplit(env["VSV_PRODUCTION_DATABASE_URL"])
+    return subprocess.run(["psql", "-XqAt", "-w", "-v", "ON_ERROR_STOP=1"],
+                   input=statement.encode(), check=True, timeout=60,
+                   stdout=subprocess.PIPE if capture else subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   env={"PATH": env["PATH"], "PGHOST": database.hostname, "PGPORT": str(database.port),
+                        "PGUSER": database.username, "PGPASSWORD": unquote(database.password),
+                        "PGDATABASE": "postgres", "PGSSLMODE": "require", "PGCONNECT_TIMEOUT": "10"}).stdout
+
+
+def prepare_storage_access(env, opener):
+    storage = StorageSession(env, opener)
+    identity = storage_identity(storage, storage.sign_in()["user"])
     template = Path(__file__).with_name("production-storage-backup-access.sql").read_text(encoding="utf-8")
     marker = "REMPLACER_PAR_UUID_DU_COMPTE_DE_SAUVEGARDE"
     require(template.count(marker) == 1)
-    subprocess.run(["psql", "-Xq", "-w", "-v", "ON_ERROR_STOP=1"],
-                   input=template.replace(marker, identity).encode(), check=True, timeout=60,
-                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                   env={"PATH": env["PATH"], "PGHOST": database.hostname, "PGPORT": str(database.port),
-                        "PGUSER": database.username, "PGPASSWORD": unquote(database.password),
-                        "PGDATABASE": "postgres", "PGSSLMODE": "require", "PGCONNECT_TIMEOUT": "10"})
+    storage_psql(env, template.replace(marker, identity))
     storage.access_token()
+
+
+def verify_storage_scope(env, storage):
+    # Use the Auth-issued identity with the database role used by the Storage API.
+    # Validate the effective SELECT and the restrictive write rules without trying a write.
+    identity = storage_identity(storage, storage.user)
+    statement = r"""
+begin isolation level repeatable read read only;
+set local search_path = '';
+set local statement_timeout = '30s';
+do $scope$
+declare
+  target uuid := 'VSV_BACKUP_IDENTITY';
+  total bigint;
+  visible bigint;
+  denies constant text := '(NOT ( SELECT public.vsv_storage_backup_reader() AS vsv_storage_backup_reader))';
+begin
+  if (select count(*) from auth.users where raw_app_meta_data->'vsv_storage_backup'='true'::jsonb) <> 1
+    or exists(select 1 from public.vsv_access where user_id=target) then
+    raise exception 'Identité non dédiée';
+  end if;
+  if (select count(*) from pg_catalog.pg_policies
+      where schemaname='storage' and tablename='objects' and permissive='RESTRICTIVE'
+        and roles @> array['authenticated']::name[] and (
+          (policyname='vsv_backup_insert_guard' and cmd='INSERT' and with_check=denies) or
+          (policyname='vsv_backup_update_guard' and cmd='UPDATE' and qual=denies and with_check=denies) or
+          (policyname='vsv_backup_delete_guard' and cmd='DELETE' and qual=denies)
+        )) <> 3 then
+    raise exception 'Politiques de refus différentes';
+  end if;
+  select count(*) into total from storage.objects where bucket_id in ('vsv-private','vsv-private-admin');
+  perform set_config('request.jwt.claim.sub', target::text, true);
+  perform set_config('request.jwt.claims', jsonb_build_object(
+    'sub',target,'role','authenticated','app_metadata',jsonb_build_object('vsv_storage_backup',true))::text, true);
+  set local role authenticated;
+  if current_user <> 'authenticated' or not public.vsv_storage_backup_reader()
+      or not row_security_active('storage.objects') or public.vsv_active() or public.vsv_admin() then
+    raise exception 'Droits effectifs inattendus';
+  end if;
+  select count(*) into visible from storage.objects where bucket_id in ('vsv-private','vsv-private-admin');
+  if visible <> total or exists(select 1 from storage.objects where bucket_id not in ('vsv-private','vsv-private-admin')) then
+    raise exception 'Périmètre de lecture différent';
+  end if;
+end
+$scope$;
+commit;
+"""
+    storage_psql(env, statement.replace("VSV_BACKUP_IDENTITY", identity))
 
 
 if __name__ == "__main__":
@@ -314,11 +372,13 @@ if __name__ == "__main__":
     if "VSV_BACKUP_STORAGE_EMAIL" in os.environ and all(os.environ.get(key) for key in
                                                        ("VSV_BACKUP_STORAGE_EMAIL", "VSV_BACKUP_STORAGE_PASSWORD")):
         try:
-            StorageSession(os.environ, build_opener(NoRedirect())).access_token()
+            storage = StorageSession(os.environ, build_opener(NoRedirect()))
+            storage.access_token()
+            verify_storage_scope(os.environ, storage)
         except Exception:
             print("Identité Storage : connexion ou autorisation dédiée refusée")
             raise SystemExit(1) from None
-        print("Identité Storage : connexion validée")
+        print("Identité Storage : lecture des deux buckets, écritures bloquées, aucun accès VSV")
     else:
         print("Identité Storage : réglages absents")
         raise SystemExit(1)
