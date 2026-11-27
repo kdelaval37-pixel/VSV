@@ -4,10 +4,11 @@ import sys
 import unittest
 from pathlib import Path
 from urllib.error import HTTPError
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from production_backup_configuration import (MANAGEMENT, SUPABASE, StorageSession, collect_configuration,
-                                             prepare_pages, read_edge_source)
+                                             prepare_pages, prepare_storage_access, read_edge_source)
 
 
 class Response(io.BytesIO):
@@ -134,6 +135,27 @@ class ConfigurationTests(unittest.TestCase):
         prepare_pages(env, api)
         prepare_pages(env, api)
         self.assertEqual([request.get_method() for request in api.calls], ["GET", "PATCH", "GET", "GET"])
+
+    def test_storage_bootstrap_binds_only_the_verified_auth_identity(self):
+        api = FakeAPI()
+        endpoint = "/auth/v1/token?grant_type=password"
+        identity = "12345678-1234-4234-8234-123456789abc"
+        api.payloads[endpoint] = {
+            "user": {"app_metadata": {"vsv_storage_backup": True}, "id": identity, "email": "x@example.invalid"},
+            "access_token": "fixture.token.claim", "expires_in": 600,
+        }
+        env = {"PATH": "/bin", "VSV_SUPABASE_PUBLISHABLE_KEY": "sb_publishable_fixture",
+               "VSV_BACKUP_STORAGE_EMAIL": "x@example.invalid", "VSV_BACKUP_STORAGE_PASSWORD": "fixture",
+               "VSV_PRODUCTION_DATABASE_URL": "postgresql://postgres:fiction@db.invalid:5432/postgres"}
+        with patch("production_backup_configuration.subprocess.run") as sql:
+            prepare_storage_access(env, api)
+            self.assertIn(identity.encode(), sql.call_args.kwargs["input"])
+            self.assertNotIn(env["VSV_BACKUP_STORAGE_EMAIL"].encode(), sql.call_args.kwargs["input"])
+        api.payloads[endpoint]["user"]["email"] = "incorrect@example.invalid"
+        with patch("production_backup_configuration.subprocess.run") as sql:
+            with self.assertRaises(ValueError):
+                prepare_storage_access(env, api)
+            sql.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -5,10 +5,13 @@ from email import policy
 from email.parser import BytesParser
 import json
 import os
+from pathlib import Path
 import re
+import subprocess
 import sys
 import time
 from urllib.error import HTTPError
+from urllib.parse import unquote, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 PROJECT = "zbbxhhtqcyryabfftbvq"
@@ -229,10 +232,13 @@ class StorageSession:
         self.expires = 0
         self.token = None
 
+    def sign_in(self):
+        return request_json(self.opener, f"{SUPABASE}/auth/v1/token?grant_type=password",
+                            {"apikey": self.publishable, "Content-Type": "application/json"}, self.credentials)
+
     def access_token(self):
         if time.monotonic() + 90 >= self.expires:
-            session = request_json(self.opener, f"{SUPABASE}/auth/v1/token?grant_type=password",
-                                   {"apikey": self.publishable, "Content-Type": "application/json"}, self.credentials)
+            session = self.sign_in()
             is_backup = (session.get("user", {}).get("app_metadata", {}).get("vsv_storage_backup") is True)
             require(is_backup and re.fullmatch(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+",
                                              session["access_token"]) and type(session.get("expires_in")) is int
@@ -242,7 +248,34 @@ class StorageSession:
         return self.token
 
 
+def prepare_storage_access(env, opener):
+    storage = StorageSession(env, opener)
+    actor = storage.sign_in()["user"]
+    require(actor.get("email", "").casefold() == storage.credentials["email"].casefold())
+    identity = actor.get("id", "")
+    require(bool(re.fullmatch(r"[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}", identity)))
+    database = urlsplit(env["VSV_PRODUCTION_DATABASE_URL"])
+    template = Path(__file__).with_name("production-storage-backup-access.sql").read_text(encoding="utf-8")
+    marker = "REMPLACER_PAR_UUID_DU_COMPTE_DE_SAUVEGARDE"
+    require(template.count(marker) == 1)
+    subprocess.run(["psql", "-Xq", "-w", "-v", "ON_ERROR_STOP=1"],
+                   input=template.replace(marker, identity).encode(), check=True, timeout=60,
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                   env={"PATH": env["PATH"], "PGHOST": database.hostname, "PGPORT": str(database.port),
+                        "PGUSER": database.username, "PGPASSWORD": unquote(database.password),
+                        "PGDATABASE": "postgres", "PGSSLMODE": "require", "PGCONNECT_TIMEOUT": "10"})
+    storage.access_token()
+
+
 if __name__ == "__main__":
+    if sys.argv[1:] == ["prepare-storage"]:
+        try:
+            prepare_storage_access(os.environ, build_opener(NoRedirect()))
+        except Exception:
+            print("Compte Storage dédié ou modification des droits refusés.")
+            raise SystemExit(1) from None
+        print("Identité Storage dédiée qualifiée. Aucune migration applicative exécutée.")
+        raise SystemExit(0)
     if sys.argv[1:] == ["prepare-pages"]:
         try:
             prepare_pages(os.environ, build_opener(NoRedirect()))

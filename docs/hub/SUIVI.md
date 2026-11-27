@@ -2,6 +2,10 @@
 
 Dernière mise à jour : 23 octobre 2026. Branche d’intégration : `feature/hub-associatif-test`, créée depuis `main` à `d6498fc` après lecture de `FETCH_HEAD`. Ne pas fusionner dans main : cette branche déclenche la production. Ce document est le point de reprise pour une autre session.
 
+## Préparation de la publication VSV officiel
+
+Le 27 novembre 2026, l’automatisation de publication a été préparée sur `release/vsv-association-production`. Le workflow de préparation a désactivé le déclenchement automatique Cloudflare de `vsv` et vérifié le maintien du déploiement canonique. `main` et la version officielle `e9b0aaa43b-6f2ca38f39` sont restés en place. Le contrôle préalable confirme trois droits Supabase manquants avec le jeton actuel : configuration Auth, configuration Storage et liste des buckets. L’identité de lecture Storage reste à configurer et la première sauvegarde à qualifier. Le code de livraison et le code actuellement servi sur TEST divergent. Valider une version TEST réunie avant toute publication. [Procédure de livraison](LIVRAISON-AUTOMATIQUE-PRODUCTION.md)
+
 ## Cibles et limites
 
 - Autorisé : site https://vsv-test.pages.dev/ ; Supabase `grgvwyedfrxnwhgdqpoj`.
