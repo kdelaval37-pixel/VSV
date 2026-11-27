@@ -62,3 +62,7 @@ body.auth-pending .menu-bar{display:none}
 @media print{.ag-delay-summary,.ag-delay-card{background:white;color:#111}.ag-delay-alert{border-color:#111}.ag-delay-values{grid-template-columns:repeat(2,minmax(0,1fr))}.ag-delay-values div{break-inside:avoid}}
 /* Collaboration : même charte, comparaison lisible et clavier/mobile. */
 .conflict-values{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.conflict-values>section{min-width:0}.conflict-values p{white-space:pre-wrap;overflow-wrap:anywhere}.conflict-field h3,.conflict-field h4{overflow-wrap:anywhere}.conflict-technical pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:24rem;overflow:auto}.shared-dialog .actions{flex-wrap:wrap}.shared-dialog [data-files] .reference-item{flex-wrap:wrap}.shared-dialog [data-body]{min-width:0}@media(max-width:700px){.conflict-values{grid-template-columns:1fr}.shared-dialog .actions>button{width:100%}}
+
+@media print {
+  .shared-page-tools { display: none !important; }
+}
