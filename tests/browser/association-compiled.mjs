@@ -66,7 +66,7 @@ async function checkVoteGeometry(page,theme){
   await radios.last().waitFor();
   const size=locator=>locator.evaluateAll(elements=>elements.map(el=>{
     const rect=el.getBoundingClientRect();
-    return [rect.width,rect.height,rect.top];
+    return [rect.width,rect.height,rect.top-el.closest('.vote-choices').getBoundingClientRect().top];
   }));
   const before=await size(radios);
   const labels=await size(choices.locator('label'));
