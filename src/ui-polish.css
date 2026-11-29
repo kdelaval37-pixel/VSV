@@ -100,6 +100,10 @@
   .association-text { white-space: pre-wrap; overflow-wrap: anywhere; }
   .association-image { display: block; max-inline-size: min(100%, 32rem); max-block-size: 25rem; }
   .association-card pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  .member-management-actions button[aria-pressed="true"] { background: var(--primary); color: var(--primary-text); border-color: var(--primary); }
+  .member-term-history { padding-inline-start: 1.3rem; overflow-wrap: anywhere; }
+  .member-term-history > li { margin-block: .75rem; }
+  .member-term-history small { display: block; }
 }
 
 @media screen {

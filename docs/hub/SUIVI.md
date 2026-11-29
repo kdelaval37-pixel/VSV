@@ -12,6 +12,12 @@ Le code de livraison et le code actuellement servi sur TEST divergent. La public
 
 ## Cibles et limites
 
+### Menu et gestion des membres
+
+Le menu principal place Gestion avant Vie associative. Gestion contient « Fonctions et réglages des membres », avec des boutons pour la nomination, le retrait, l’historique et la liaison compte–adhérent. La liaison et les archives restent accessibles à l’administration technique. Les liens vers Documents et partenaires et Bénévolat et équipes se trouvent dans Paramètres.
+
+Communication est consacrée aux messages. Les réponses déjà enregistrées et les liens d’invitation existants sont conservés. Le réglage de durée se trouve dans Votes. La migration `202611290003_vote_duration_board.sql` réserve sa modification aux membres du CA en exercice. Les échéances enregistrées sont conservées.
+
 ### Vote de publication après inscription
 
 La migration `202611290002_publication_late_voters.sql` inscrit un adhérent dont le compte actif est lié après l’ouverture à la liste électorale des publications encore ouvertes. Les comptes déjà liés sous l’ancienne règle sont rattrapés à l’ouverture de la liste des votes ou du profil, ainsi qu’au premier vote envoyé. L’échéance d’origine s’applique et le bulletin reste unique par adhérent. Les listes des votes de projet, les résultats des scrutins clos et les retraits sont préservés.

@@ -151,6 +151,7 @@ assert.equal((await get(B,projectsTie)).operational_project,projectsTie);
 assert.equal((await list(B)).isPresident,true);
 
 await assert.rejects(()=>send(A,'duration',{hours:1}),/réservé/);
+await assert.rejects(()=>send(ADMIN,'duration',{hours:1}),/réservé/);
 async function publication(title){
   const id=await draft(A,'publication',title);
   await send(A,'open',{item:id,version:1});
@@ -225,7 +226,7 @@ assert.ok(sealed>=4);
 assert.equal(await query('select public.vsv_association_seal()'),'0');
 assert.equal((await get(B,p)).tally.tieBreak,'for');
 const durationRace=await Promise.allSettled([send(B,'duration',{hours:40,expectedHours:36}),
-  send(ADMIN,'duration',{hours:42,expectedHours:36})]);
+  send(OUT,'duration',{hours:42,expectedHours:36})]);
 assert.equal(durationRace.filter(x=>x.status==='fulfilled').length,1);
 assert.equal((await get(B,p)).duration_hours,24);
 await send(B,'duration',{hours:36,expectedHours:(await list(B)).hours});

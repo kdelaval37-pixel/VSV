@@ -10,6 +10,7 @@ import {rpc,canEdit,query,sqlString} from '../sql/local-postgres.mjs';
 import {navigate} from './navigation.mjs';
 import {agendaItem,notice} from '../../src/notices-model.js';
 import {pv,pvPoint} from '../../src/pv-model.js';
+import {hubEntry} from '../../src/hub-model.js';
 
 const captures=process.env.VSV_ASSOCIATION_CAPTURES || '/tmp/vsv-association-captures';
 const env={...process.env,VSV_BUILD_TARGET:'test',
@@ -90,8 +91,10 @@ async function checkNoticeMail(page){
   const documents=['convocations','invitations'].map(kind=>[kind,{
     ...notice(kind),title:'Préparation fictive · '+kind,date:'2027-01-20',plannedSendDate:'2027-01-01',
   }]);
+  const response={...hubEntry('response','Ancienne réponse fictive'),sourceKind:'invitations',sourceId:documents[1][1].id};
   const created=await service.fixture.call(ADMIN,{action:'mutate',id:crypto.randomUUID(),commands:[],changes:[
     {table:'vsv_references',kind:'members',id:recipient.id,payload:recipient,expected:1,deleted:false},
+    {table:'vsv_documents',kind:'hub',id:response.id,payload:response,expected:0,deleted:false},
     ...documents.map(([kind,doc])=>({
       table:'vsv_documents',kind,id:doc.id,payload:doc,expected:0,deleted:false,
     })),
@@ -184,6 +187,17 @@ async function checkVoteGeometry(page,theme){
 }
 
 const recorded=async(actor,title)=>(await rpc(actor,{op:'list'})).items.find(i=>i.content.title===title);
+async function checkMenu(page){
+  const menu=await page.locator('#main-navigation').evaluate(nav=>Array.from(nav.children)
+    .filter(el=>el.matches('button, details')&&!el.hidden).map(el=>el.matches('details')?
+      [el.querySelector('summary').textContent,...Array.from(el.querySelectorAll('button:not([hidden])'),b=>b.textContent)]:el.textContent));
+  assert.deepEqual(menu,[
+    'Accueil',['AG','Convocations','Procès-verbaux'],['Réunion','Invitations','Comptes rendus'],
+    ['Projet','Fiches projets','Bilans d’action'],['Gestion','Stocks','Caisse','Listes de courses','Fonctions et réglages des membres'],
+    ['Vie associative','Propositions','Publications','Votes','Commissions et groupes','À traiter par le CA'],
+    'Agenda','Tâches et décisions','Communication','Paramètres','Déconnexion',
+  ]);
+}
 const agDocuments=[
   ['convocations',{...notice('convocations'),title:'Convocation AG fictive',status:'Envoyé',date:'2027-01-20',actualSendDate:'2027-01-01',agenda:[agendaItem('Ordre du jour fictif publié')]}],
   ['pvs',{...pv(),title:'PV AG fictif',status:'Finalisé',agenda:[pvPoint('Ordre du jour fictif publié')]}],
@@ -353,15 +367,50 @@ try{
   await navigate(member,'votes');
   await member.getByRole('button',{name:'Mes votes',exact:true}).click();
   await member.getByRole('button',{name:publication,exact:true}).waitFor();
+  assert.equal(await member.locator('[data-vote-settings]').count(),0);
   await member.locator('#association-notifications').click();
   await member.getByRole('heading',{name:'Actions à traiter'}).waitFor();
   await navigate(board,'fonctions');
-  await board.getByRole('heading',{name:'Fonctions et réglages',exact:true}).waitFor();
+  await board.getByRole('heading',{name:'Fonctions et réglages des membres',exact:true}).waitFor();
+  await checkMenu(board);
+  assert.equal(await board.locator('#main-navigation [data-nav=fonctions]').getAttribute('aria-current'),'page');
+  assert.equal(await board.locator('[data-member-view=links],[data-assoc-form=duration]').count(),0);
+  await board.getByRole('button',{name:'Retrait de fonction',exact:true}).click();
+  await board.locator('[data-assoc-form=remove]').waitFor();
+  await board.getByRole('button',{name:'Historique',exact:true}).click();
+  await board.locator('#member-management li').first().waitFor();
+  await board.getByRole('button',{name:'Nomination',exact:true}).click();
+  const nomination=board.locator('[data-assoc-form=appoint]');
+  await nomination.locator('[name=role]').selectOption('group');
+  assert.equal(await nomination.locator('[name=group]').getAttribute('required'),'');
+  // Accept the existing confirmation for the unsaved selection when navigating away.
+  await navigate(board,'votes');
+  await board.getByText('Réglage de la durée',{exact:true}).click();
+  const hours=board.getByLabel('Durée des nouveaux votes de publication (heures)');
+  await hours.fill('38');
+  await board.getByRole('button',{name:'Enregistrer la durée',exact:true}).click();
+  await board.getByText('Enregistré sur le serveur.',{exact:true}).waitFor();
+  assert.equal(await hours.inputValue(),'38');
+  assert.equal(await query('select publication_hours from public.vsv_association_config where singleton=true'),'38');
+  assert.equal((await recorded(B,publication)).duration_hours,36);
+  await navigate(technical,'votes');
+  await technical.getByRole('heading',{name:'Votes',exact:true}).waitFor();
+  await technical.getByRole('button',{name:'Votes en cours',exact:true}).waitFor();
+  assert.equal(await technical.locator('[data-vote-settings]').count(),0);
+  await technical.setViewportSize({width:390,height:844});
+  await navigate(technical,'fonctions');
+  await technical.getByRole('button',{name:'Liaison compte–adhérent',exact:true}).press('Enter');
+  await technical.getByRole('heading',{name:'Liaison compte–adhérent',exact:true}).waitFor();
+  assert.equal(await technical.getByRole('button',{name:'Liaison compte–adhérent',exact:true}).getAttribute('aria-pressed'),'true');
+  assert.ok(await technical.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await technical.setViewportSize({width:1366,height:900});
   await navigate(technical,'settings');
   await technical.getByRole('button',{name:'Administration technique',exact:true}).waitFor();
   await technical.getByRole('button',{name:'Copies de travail',exact:true}).waitFor();
   await navigate(technical,'association');
   await technical.getByRole('button',{name:'Fichiers partagés',exact:true}).waitFor();
+  await navigate(technical,'teams');
+  await technical.getByRole('heading',{name:'Bénévolat et équipes',exact:true}).waitFor();
   await selectColor(member,'#12375c','dark');
   await selectColor(technical,'#95303d','light');
   assert.equal(await appearanceColor(member),'#12375c');
@@ -374,6 +423,11 @@ try{
   assert.equal(await appearanceColor(secondDevice),'#12375c');
   await secondDevice.context().close();
   await checkNoticeMail(technical);
+  await navigate(technical,'communication');
+  await technical.getByRole('button',{name:/Message à préparer/}).waitFor();
+  assert.equal(await technical.locator('[data-hub-create=response]').count(),0);
+  assert.equal(await technical.getByRole('heading',{name:'Ancienne réponse fictive',exact:true}).count(),0);
+  assert.ok(service.fixture.data.hub.some(entry=>entry.title==='Ancienne réponse fictive'));
   await navigate(member,'publications');
   assert.equal(await member.getByRole('button',{name:'Exporter mes dossiers accessibles'}).count(),0);
   await member.locator('[data-assoc-items]').getByRole('button',{name:publication,exact:true}).click();

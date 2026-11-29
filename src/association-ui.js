@@ -2,6 +2,7 @@ import {voteTimeRemaining,notificationCount,voteRestriction} from './association
 import {filePayload} from './shared/files-ui.js';
 import {shared} from './shared/runtime.js';
 import {decodeBackup} from './backup.js';
+import {pageTitles} from './routes.js';
 
 const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({
   '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
@@ -19,7 +20,6 @@ const today = () => new Date().toLocaleDateString('sv-SE',{timeZone:'Europe/Pari
 const approvedPublication=item=>item.kind==='publication'&&!item.withdrawn_at&&item.closed&&
   (['retained','published'].includes(item.disposition?.decision)||
     (item.disposition?.decision!=='rejected'&&item.tally?.outcome==='approved'));
-const titles={propositions:'Propositions',publications:'Publications',votes:'Votes',notifications:'Notifications',commissions:'Commissions et groupes','suivi-ca':'À traiter par le CA',fonctions:'Fonctions et réglages'};
 const outcomes = {approved:'Approuvé',refused:'Refusé',pending:'À décider'};
 const linkIssues = {
   'email-unverified':'Aucune adresse confirmée par Supabase Auth.',
@@ -34,6 +34,7 @@ const voteLabels = {for:'Pour',against:'Contre'};
 const filters = {draft:'Brouillon',open:'Vote ouvert',waiting:'Réponse à transmettre',closed:'Vote clos',handled:'Traité'};
 const dispositions = {review:'À examiner',retained:'Publication retenue',rejected:'Publication non retenue',published:'Publiée manuellement'};
 const roles = {board:'CA',president:'Présidence',group:'Affectation'};
+const memberViews = {appoint:'Nomination',remove:'Retrait de fonction',history:'Historique',links:'Liaison compte–adhérent'};
 const option = (value,label,selected) => `<option value="${escape(value)}"${value===selected?' selected':''}>${escape(label)}</option>`;
 const field = (name,label,value='',type='text',required=false) =>
   `<label>${label}<input name="${name}" type="${type}" value="${escape(value)}"${required?' required':''}></label>`;
@@ -52,6 +53,7 @@ const download = (name,blob) => {
 
 export function createAssociationModule({app,navigation,getRepositories,getData,openDocument,isActive}) {
   let state, panel='mine', selected=null, revisionFrom=null, draftKind=null, generation=0, routePage='vie-associative', unsaved=false, voteView='open', publicationView='approved', showWithdrawn=false, countGeneration=0;
+  let memberView='appoint';
   const api = payload => {
     const store=shared();
     if(!store)throw Error('Connectez-vous à VSV-TEST pour accéder aux fonctions associatives.');
@@ -63,7 +65,6 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     return person?.fullName || (person && [person.firstName,person.lastName].filter(Boolean).join(' ')) || id;
   };
   const memberOptions = id => option('','Sélectionner',id)+members().map(m=>option(m.id,name(m.id),id)).join('');
-  const groupOptions = id => option('','Aucun',id)+state.groups.map(g=>option(g.id,g.name,id)).join('');
   const manager = () => state.board || state.admin;
   const form = (op,body,label,attrs='') => `<form class="association-form" data-assoc-form="${op}" ${attrs}>${body}<button>${label}</button></form>`;
   const selectDecision = (values,current) => selection('decision','Décision',Object.entries(values).map(([k,v])=>option(k,v,current)).join(''));
@@ -193,33 +194,53 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       ${manager()?`<details><summary>Créer un groupe</summary>${groupEditor()}</details>`:''}</section>`;
   }
 
-  function management() {
-    const termFields=selection('member','Adhérent',memberOptions())+
+  function termForm(op) {
+    return form(op,selection('member','Adhérent',memberOptions())+
       selection('role','Fonction',Object.entries(roles).map(([k,v])=>option(k,v)).join(''))+
-      selection('group','Groupe (pour une affectation)',groupOptions())+
-      field('effective','Date d’effet',today(),'date',true)+field('reason','Motif','','text',true)+field('reference','Référence du PV ou de la décision');
-    return `<section class="association-card"><h2>Fonctions associatives</h2>
-      <p>Enregistrez une décision déjà prise par l’association. Présidence actuelle · ${escape(name(state.president))}</p>
-      <details><summary>Enregistrer une nomination</summary>${form('appoint',termFields,'Nommer ou affecter')}</details>
-      <details><summary>Enregistrer un retrait</summary>${form('remove',termFields,'Retirer la fonction')}</details>
-      <details><summary>Historique des fonctions</summary>${state.terms.length?`<ul>${state.terms.map(t=>`<li>
+      `<div data-term-group hidden>${selection('group','Groupe',option('','Sélectionner')+state.groups.map(g=>option(g.id,g.name)).join(''))}</div>`+
+      field('effective','Date d’effet',today(),'date',true)+field('reason','Motif','','text',true)+
+      field('reference','Référence du PV ou de la décision (facultative)'),
+    op==='appoint'?'Nommer ou affecter':'Retirer la fonction','data-term-form');
+  }
+
+  function termHistory() {
+    return state.terms.length?`<ul class="member-term-history">${state.terms.map(t=>`<li>
         ${escape(name(t.member))} · ${roles[t.role]} ${escape(state.groups.find(g=>g.id===t.group_id)?.name)} · ${t.starts} → ${t.ends||(t.starts>today()?'à venir':'actif')}
         · ${escape(t.reason)} ${escape(t.reference)} ${escape(t.removal_reason)} ${escape(t.removal_reference)}
-        <small>Enregistré par ${escape(t.assigned_by)}${t.removed_by?' · Retiré par '+escape(t.removed_by):''}</small></li>`).join('')}</ul>`:'<p>Aucune fonction enregistrée.</p>'}</details>
-      ${form('duration',`<label>Durée des nouveaux votes de publication (heures)<input type="number" min="1" max="8760" name="hours" value="${state.hours}" required></label>`,'Enregistrer la durée')}
-      ${state.admin?`<details data-member-links><summary>Liaison compte–adhérent</summary>
-        ${form('link',selection('account','Compte autorisé',state.accounts.filter(a=>!a.member).map(a=>option(a.id,(a.email||a.id)+(a.linkState?' · '+linkIssues[a.linkState]:''))).join(''))+
-          selection('member','Fiche adhérent',memberOptions()),'Associer le compte')}
-        <ul>${state.accounts.filter(a=>a.member).map(a=>`<li>${escape(a.email||a.id)} · ${escape(name(a.member))} · ${escape(linkMethods[a.method]||'')} ${a.linkState?' · '+escape(linkIssues[a.linkState]):''}
+        <small>Enregistré par ${escape(t.assigned_by)}${t.removed_by?' · Retiré par '+escape(t.removed_by):''}</small></li>`).join('')}</ul>`:'<p>Aucune fonction enregistrée.</p>';
+  }
+
+  function memberLinks() {
+    const unlinked=state.accounts.filter(a=>!a.member);
+    const linked=state.accounts.filter(a=>a.member);
+    return `${unlinked.length?form('link',selection('account','Compte autorisé',unlinked.map(a=>option(a.id,(a.email||a.id)+(a.linkState?' · '+linkIssues[a.linkState]:''))).join(''))+
+          selection('member','Fiche adhérent',memberOptions()),'Associer le compte')
+        :'<p>Aucun compte actif à associer.</p>'}
+        <h3>Comptes déjà associés</h3>
+        ${linked.length?`<ul class="member-term-history">${linked.map(a=>`<li>${escape(a.email||a.id)} · ${escape(name(a.member))} · ${escape(linkMethods[a.method]||'')} ${a.linkState?' · '+escape(linkIssues[a.linkState]):''}
           <details><summary>Corriger ce lien</summary>${form('relink',
             `<input type="hidden" name="account" value="${escape(a.id)}"><input type="hidden" name="previousMember" value="${escape(a.member)}">`+
             selection('member','Fiche adhérent correcte',memberOptions(a.member))+field('reason','Motif de correction','','text',true),
-            'Corriger la liaison')}</details></li>`).join('')}</ul></details>
-        <details><summary>Ouvrir une sauvegarde comme archive</summary>
+            'Corriger la liaison')}</details></li>`).join('')}</ul>`:'<p>Aucun compte associé.</p>'}`;
+  }
+
+  function management() {
+    const view=memberView==='links'&&!state.admin?'appoint':memberView;
+    const editing=view==='appoint'||view==='remove';
+    return `<p>Présidence actuelle · ${escape(name(state.president))}</p>
+      <div class="actions member-management-actions" role="group" aria-label="Gestion des fonctions et des liaisons">
+        ${Object.entries(memberViews).filter(([key])=>key!=='links'||state.admin).map(([key,label])=>
+          button(label,`data-member-view="${key}" aria-controls="member-management" aria-pressed="${view===key}"`)).join('')}
+      </div>
+      <section class="association-card" id="member-management" aria-labelledby="member-management-title">
+        <h2 id="member-management-title">${memberViews[view]}</h2>
+        ${editing?'<p>Enregistrez une décision déjà prise par l’association.</p>'+termForm(view):view==='history'?termHistory():memberLinks()}
+      </section>
+      ${state.admin?`<details><summary>Ouvrir une sauvegarde comme archive</summary>
           <p>Le fichier reste consultable par l’administration technique. Les droits, votes, réponses et notifications actifs ne sont pas importés.</p>
           ${form('archive-backup','<label>Sauvegarde associative JSON<input type="file" name="archive" accept=".json,application/json" required></label>','Archiver la sauvegarde')}
           <ul>${state.archives.map(a=>`<li>${button('Télécharger l’archive du '+dateTime(a.created_at),`data-archive="${a.fingerprint}"`)}</li>`).join('')}</ul>
-        </details>`:''}</section>`;
+        </details>`:''}`;
   }
 
   function render() {
@@ -235,7 +256,8 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     });
     if(panel==='queue')items=items.sort((a,b)=>Number(Boolean(a.response||a.disposition))-Number(Boolean(b.response||b.disposition)));
     const current=state.items.find(i=>i.id===selected);
-    app.innerHTML=`<div class="heading"><h1>${titles[routePage]||'Portail associatif'}</h1>${button('Actualiser','data-reload')}</div>
+    const voteSettingsOpen=app.querySelector('[data-vote-settings]')?.open;
+    app.innerHTML=`<div class="heading"><h1>${pageTitles[routePage]}</h1>${button('Actualiser','data-reload')}</div>
       <p>${state.member?'Adhérent · '+escape(name(state.member)):'Compte sans fiche d’adhérent liée. '+escape(linkIssues[state.linkState]||'La liaison reste à vérifier.')+' Demandez une vérification à l’administration technique pour proposer ou voter.'}
         ${state.board?' · Membre du CA':''}${state.isPresident?' · Présidence':''}${state.admin?' · Administration technique':''}</p>
       <p data-assoc-message role="status"></p>
@@ -244,6 +266,10 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
         ${button('Votes en cours',`data-vote-view="open" aria-pressed="${voteView==='open'}"`)}
         ${button('Mes votes',`data-vote-view="mine" aria-pressed="${voteView==='mine'}"`)}
       </div>`:''}
+      ${panel==='votes'&&state.board?`<details class="association-card" data-vote-settings ${voteSettingsOpen?'open':''}>
+        <summary>Réglage de la durée</summary><p>Le réglage s’applique aux prochains scrutins de publication.</p>
+        ${form('duration',`<label>Durée des nouveaux votes de publication (heures)<input type="number" min="1" max="8760" name="hours" value="${state.hours}" required></label>`,'Enregistrer la durée')}
+      </details>`:''}
       ${panel==='publications'?`<div class="actions">
         ${state.member?button('Proposer une publication','data-new="publication"'):''}
         ${button('Publications validées',`data-publication-view="approved" aria-pressed="${!showWithdrawn&&publicationView==='approved'}"`)}
@@ -268,6 +294,17 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
           ${i.withdrawn_at?'Proposition retirée':i.response?outcomes[i.response.decision]:i.closed?
             (i.kind==='project'?'Réponse à transmettre':outcomes[i.tally.outcome]+(i.tally.voters===0?' · Aucun vote':'')):
             i.opened_at?'Vote ouvert':'Brouillon'}${panel==='publications'&&approvedPublication(i)?' · '+(i.disposition?.decision==='published'?'Publiée':'À publier'):i.disposition?' · '+dispositions[i.disposition.decision]:''}${panel==='votes'&&i.myVote?' · Votre choix : '+voteLabels[i.myVote.choice]:''}${authorLine(i)}${i.deadline&&!i.withdrawn_at?`<small>${deadlineText(i)}</small>`:''}</li>`).join('')||'<li>Aucun dossier dans cette vue.</li>'}</ul>`:''}`;
+    const term=app.querySelector('[data-term-form]');
+    if(term){
+      const updateGroup=()=>{
+        const applies=term.elements.role.value==='group';
+        term.querySelector('[data-term-group]').hidden=!applies;
+        term.elements.group.required=applies;
+        term.elements.group.disabled=!applies;
+      };
+      term.elements.role.addEventListener('change',updateGroup);
+      updateGroup();
+    }
     const ballot=app.querySelector('[data-assoc-form="vote"]');
     if(ballot?.elements.reason){
       const updateReason=()=>{ballot.elements.reason.required=ballot.elements.choice.value==='against';};
@@ -391,6 +428,13 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     const d=target.dataset;
     const item=state.items.find(i=>i.id===selected);
     if(d.task){openDocument('hub',d.task);return;}
+    if(d.memberView){
+      if(d.memberView===memberView||!leave())return;
+      memberView=d.memberView;
+      render();
+      app.querySelector('[data-member-view][aria-pressed="true"]')?.focus();
+      return;
+    }
     if(d.voteView){if(!leave())return;voteView=d.voteView;selected=null;draftKind=null;render();return;}
     if(d.publicationView||'withdrawnView' in d){
       if(!leave())return;
@@ -408,10 +452,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     }
     if('publicationLink' in d){if(leave())open(item.id,'publications');return;}
     if('linkNotice' in d){
-      if(leave())open(null,'fonctions').then(()=>{
-        const links=app.querySelector('[data-member-links]');
-        if(links){links.open=true;links.scrollIntoView();}
-      });
+      if(leave())open(null,'fonctions','links').then(()=>app.querySelector('[data-member-view="links"]')?.focus());
       return;
     }
     if(d.assignment){if(!leave())return;open(null,'commissions').then(()=>app.querySelector(`[data-group-card="${d.assignment}"]`)?.scrollIntoView());return;}
@@ -454,9 +495,9 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     });
   });
 
-  async function open(id=null,page='vie-associative') {
+  async function open(id=null,page='vie-associative',view='appoint') {
     routePage=page;panel={propositions:'mine',publications:'publications',votes:'votes',notifications:'notifications',commissions:'groups','suivi-ca':'queue',fonctions:'manage'}[page]||'mine';
-    voteView='open';publicationView='approved';showWithdrawn=false;unsaved=false;
+    voteView='open';publicationView='approved';memberView=view;showWithdrawn=false;unsaved=false;
     navigation(page);
     selected=id;draftKind=null;revisionFrom=null;
     if(id)history.replaceState(null,'','#'+page+'/'+encodeURIComponent(id));
@@ -489,7 +530,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       const data=await api({op:onList?'list':'notifications'});
       if(generation!==countGeneration)return;
       updateIndicators(data);
-      const relevant=s=>page==='notifications'?[s?.actions,s?.notifications]:s?.items;
+      const relevant=s=>page==='notifications'?[s?.actions,s?.notifications]:page==='votes'?[s?.items,s?.board,s?.hours]:s?.items;
       if(onList&&canRefreshList()&&JSON.stringify(relevant(state))!==JSON.stringify(relevant(data))){
         const active=app.contains(document.activeElement)?document.activeElement:null;
         const searchValue=app.querySelector('[data-assoc-search]')?.value;
