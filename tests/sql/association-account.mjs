@@ -57,6 +57,10 @@ const notice=before.find(n=>n.linkIssue==='shared-email');
 await assert.rejects(()=>send(B,'read',{event:notice.key,read:true}),/inaccessible/);
 await send(ADMIN,'read',{event:notice.key,read:true});
 assert.equal((await notifications(ADMIN)).find(n=>n.key===notice.key).read,true);
+const missingNotice=before.find(n=>n.linkIssue==='member-missing');
+await assert.rejects(()=>send(B,'dismiss-notification',{event:missingNotice.key}),/inaccessible/);
+await send(ADMIN,'dismiss-notification',{event:missingNotice.key});
+assert.ok(!(await notifications(ADMIN)).some(n=>n.key===missingNotice.key));
 await send(ADMIN,'link',{account:accounts.shared,member:'followup-shared-a'});
 assert.ok(!(await notifications(ADMIN)).some(n=>n.key===notice.key));
 

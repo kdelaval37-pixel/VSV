@@ -54,6 +54,7 @@ const download = (name,blob) => {
 export function createAssociationModule({app,navigation,getRepositories,getData,openDocument,isActive}) {
   let state, panel='mine', selected=null, revisionFrom=null, draftKind=null, generation=0, routePage='vie-associative', unsaved=false, voteView='open', publicationView='approved', showWithdrawn=false, countGeneration=0;
   let memberView='appoint';
+  const dismissedNotices=new Set();
   const api = payload => {
     const store=shared();
     if(!store)throw Error('Connectez-vous à VSV-TEST pour accéder aux fonctions associatives.');
@@ -243,6 +244,29 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
         </details>`:''}`;
   }
 
+  const visibleNotices=(notifications=[])=>notifications.filter(n=>!dismissedNotices.has(n.key));
+  function noticeRows() {
+    return visibleNotices(state.notifications).map(n=>`<li>
+      <div>${n.priority?'<strong>Priorité</strong> · ':''}${n.read?'Lue':'Non lue'}</div>
+      ${n.linkIssue?`<p>${escape(linkIssues[n.linkIssue])}</p>`:''}
+      <div class="actions">
+        ${button(escape(n.label),`data-notice-open="${escape(n.key)}"`)}
+        ${button(n.read?'Marquer comme non lue':'Marquer comme lue',`data-notice-read="${escape(n.key)}"`)}
+        ${button('Supprimer',`data-notice-dismiss="${escape(n.key)}" aria-label="Supprimer la notification ${escape(n.label)}"`)}
+      </div>
+    </li>`).join('')||'<li>Aucune notification.</li>';
+  }
+
+  function refreshNoticeRows(index,control='[data-notice-open]') {
+    const list=app.querySelector('[data-notice-list]');
+    if(!list)return;
+    list.innerHTML=noticeRows();
+    if(index!==undefined){
+      const row=list.children[index]||list.lastElementChild;
+      (row?.querySelector(control)||app.querySelector('#notice-list-title'))?.focus({preventScroll:true});
+    }
+  }
+
   function render() {
     let items=state.items.filter(item=>{
       if(item.tombstone)return false;
@@ -280,10 +304,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       ${panel==='manage'&&manager()?management():''}${panel==='groups'?groups():''}
       ${panel==='notifications'?`<h2>Actions à traiter</h2><ul>${(state.actions||[]).map(a=>`<li>${button(escape(a.title),
         a.kind==='task'?`data-task="${escape(a.id)}"`:`data-item="${escape(a.id)}"`)} · ${a.kind==='task'?'Tâche':'Vote à donner'}</li>`).join('')||'<li>Aucune action à traiter.</li>'}</ul>
-      <h2>Informations</h2><ul>${state.notifications.map(n=>`<li>${n.priority?'<strong>Priorité</strong> · ':''}
-        ${n.linkIssue?button(escape(n.label),'data-link-notice')+' · '+escape(linkIssues[n.linkIssue]):button(escape(n.label),`data-item="${n.item||''}" data-assignment="${n.group||''}"`)}${button(n.read?'Marquer non lue':'Marquer lue',
-        `data-event="${n.key}" data-event-item="${n.item||''}" data-read="${n.read}"`)}
-      </li>`).join('')||'<li>Aucune notification.</li>'}</ul>`:''}
+      <h2 id="notice-list-title" tabindex="-1">Informations</h2><ul data-notice-list>${noticeRows()}</ul>`:''}
       ${draftKind?itemEditor():current?detail(current):''}
       ${['mine','publications','queue','votes'].includes(panel)?`<div class="actions">
         ${state.member&&panel==='mine'?button('Proposer un projet','data-new="project"'):''}
@@ -353,6 +374,22 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     if(source.associationRequest?.serialized!==serialized)
       source.associationRequest={serialized,id:crypto.randomUUID()};
     return api({...input,request:source.associationRequest.id});
+  }
+
+  async function markNoticeRead(notice,read,source,index) {
+    await command({op:'read',item:notice.item||undefined,event:notice.key,read},source);
+    countGeneration++;
+    const current=state.notifications.find(n=>n.key===notice.key);
+    if(current)current.read=read;
+    updateIndicators(state);
+    refreshNoticeRows(index,'[data-notice-read]');
+  }
+
+  function showItem(id) {
+    selected=id;draftKind=null;revisionFrom=null;
+    history.replaceState(null,'','#'+routePage+'/'+id);
+    render();
+    app.querySelector('[data-proposal-detail] h2')?.focus();
   }
 
   function leave(){
@@ -428,6 +465,38 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
     const d=target.dataset;
     const item=state.items.find(i=>i.id===selected);
     if(d.task){openDocument('hub',d.task);return;}
+    const noticeKey=d.noticeDismiss||d.noticeRead||d.noticeOpen;
+    if(noticeKey){
+      const notices=visibleNotices(state.notifications);
+      const index=notices.findIndex(n=>n.key===noticeKey);
+      if(index<0)return;
+      const notice=notices[index];
+      if(d.noticeDismiss){
+        perform(target,async()=>{
+          dismissedNotices.add(noticeKey);
+          updateIndicators(state);
+          refreshNoticeRows(index);
+          try{
+            await command({op:'dismiss-notification',event:noticeKey},target);
+            countGeneration++;
+            state.notifications=state.notifications.filter(n=>n.key!==noticeKey);
+          }catch(error){
+            dismissedNotices.delete(noticeKey);
+            updateIndicators(state);
+            refreshNoticeRows(index,'[data-notice-dismiss]');
+            throw error;
+          }
+        });
+      }else if(d.noticeRead){
+        perform(target,()=>markNoticeRead(notice,!notice.read,target,index));
+      }else if(leave()){
+        if(!notice.read)perform(target,()=>markNoticeRead(notice,true,target));
+        if(notice.linkIssue)open(null,'fonctions','links').then(()=>app.querySelector('[data-member-view="links"]')?.focus());
+        else if(notice.group)open(null,'commissions').then(()=>app.querySelector(`[data-group-card="${notice.group}"]`)?.scrollIntoView());
+        else showItem(notice.item);
+      }
+      return;
+    }
     if(d.memberView){
       if(d.memberView===memberView||!leave())return;
       memberView=d.memberView;
@@ -451,12 +520,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       history.replaceState(null,'','#'+routePage);render();return;
     }
     if('publicationLink' in d){if(leave())open(item.id,'publications');return;}
-    if('linkNotice' in d){
-      if(leave())open(null,'fonctions','links').then(()=>app.querySelector('[data-member-view="links"]')?.focus());
-      return;
-    }
-    if(d.assignment){if(!leave())return;open(null,'commissions').then(()=>app.querySelector(`[data-group-card="${d.assignment}"]`)?.scrollIntoView());return;}
-    if(d.item){if(!leave())return;selected=d.item;draftKind=null;revisionFrom=null;history.replaceState(null,'','#'+routePage+'/'+selected);render();app.querySelector('[data-proposal-detail] h2')?.focus();return;}
+    if(d.item){if(leave())showItem(d.item);return;}
     if('version' in d){if(!leave())return;showWithdrawn=false;publicationView='mine';revisionFrom=item;selected=null;draftKind='publication';render();return;}
     if('project' in d){openDocument('projects',item.operational_project);return;}
     if('reload' in d){if(!leave())return;perform(target,load);return;}
@@ -483,13 +547,12 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
       });
       return;
     }
-    if(!('openVote' in d || d.detach || d.event || 'prepare' in d))return;
+    if(!('openVote' in d || d.detach || 'prepare' in d))return;
     if(!leave())return;
     perform(target,async()=>{
       if('openVote' in d&&!confirm('Ouvrir le scrutin sur le contenu et les pièces affichés ?'))return;
       if('prepare' in d&&!confirm('Créer une fiche projet opérationnelle à partir de cette proposition ?'))return;
-      await command(d.event?{op:'read',item:d.eventItem,event:d.event,read:d.read!=='true'}:
-        {op:d.detach?'detach':'prepare' in d?'prepare':'open',item:item.id,version:item.version,...(d.detach?{file:d.detach}:{})},target);
+      await command({op:d.detach?'detach':'prepare' in d?'prepare':'open',item:item.id,version:item.version,...(d.detach?{file:d.detach}:{})},target);
       if('prepare' in d)await shared().refresh();
       if(isActive())await load();
     });
@@ -512,7 +575,7 @@ export function createAssociationModule({app,navigation,getRepositories,getData,
   function updateIndicators(data){
     const badge=document.querySelector('#association-notifications [data-action-count]');
     if(badge){
-      badge.textContent=String(notificationCount(data));
+      badge.textContent=String(notificationCount({...data,notifications:visibleNotices(data.notifications)}));
       badge.setAttribute('aria-label',badge.textContent+' éléments à traiter ou non lus');
     }
     document.querySelectorAll('[data-nav="suivi-ca"],[data-nav="fonctions"]').forEach(button=>{

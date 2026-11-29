@@ -47,6 +47,7 @@ for database in postgres vsv_association_recovery; do
   'electors',(select jsonb_agg(e order by item,member) from public.vsv_association_electors e),
   'votes',(select jsonb_agg(b order by item,member) from public.vsv_association_ballots b),
   'reads',(select jsonb_agg(r order by actor,event) from public.vsv_association_read r),
+  'dismissals',(select jsonb_agg(d order by actor,event) from public.vsv_association_dismissals d),
   'links',(select jsonb_agg(l order by actor) from public.vsv_association_links l),
   'colors',(select jsonb_agg(c order by actor) from public.vsv_personal_appearance c),
   'link_alerts',(select jsonb_agg(a order by actor) from public.vsv_association_link_alerts a),

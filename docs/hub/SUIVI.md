@@ -12,6 +12,10 @@ Le code de livraison et le code actuellement servi sur TEST divergent. La public
 
 ## Cibles et limites
 
+### Suppression personnelle des notifications
+
+Ouvrir une notification d’information la marque comme lue. Les boutons permettent de la marquer comme non lue ou de la supprimer en un clic. La migration `202611290004_notification_dismissal.sql` enregistre la suppression durablement par compte. Le même événement reste visible aux autres destinataires et les rappels d’actions continuent de suivre l’état des votes et des tâches.
+
 ### Menu et gestion des membres
 
 Le menu principal place Gestion avant Vie associative. Gestion contient « Fonctions et réglages des membres », avec des boutons pour la nomination, le retrait, l’historique et la liaison compte–adhérent. La liaison et les archives restent accessibles à l’administration technique. Les liens vers Documents et partenaires et Bénévolat et équipes se trouvent dans Paramètres.

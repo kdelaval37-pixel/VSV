@@ -122,6 +122,26 @@ assert.equal((await list(A)).notifications.find(n=>n.key===received.key).read,tr
 assert.equal((await list(B)).notifications.find(n=>n.key==='closed:'+item).read,false);
 await assert.rejects(()=>send(A,'correct',{...response,request:crypto.randomUUID()}),/réservée/);
 
+const sharedNotice='closed:'+item;
+await assert.rejects(()=>send(A,'dismiss-notification',{event:sharedNotice}),/inaccessible/);
+await assert.rejects(()=>query('set role authenticated; select * from public.vsv_association_dismissals'),/permission denied/);
+const unreadBefore=(await rpc(B,{op:'profile'})).unread;
+await Promise.all([
+  send(B,'dismiss-notification',{event:sharedNotice,actor:OUT}),
+  send(B,'dismiss-notification',{event:sharedNotice}),
+]);
+assert.ok(!(await list(B)).notifications.some(n=>n.key===sharedNotice));
+assert.equal((await rpc(B,{op:'profile'})).unread,unreadBefore-1);
+assert.equal((await list(OUT)).notifications.find(n=>n.key===sharedNotice).read,false);
+assert.equal(await query(`select count(*) from public.vsv_association_dismissals
+  where actor=${sqlString(B)} and event=${sqlString(sharedNotice)}`),'1');
+await send(A,'read',{item,event:received.key,read:false});
+assert.equal((await list(A)).notifications.find(n=>n.key===received.key).read,false);
+await send(A,'dismiss-notification',{event:received.key});
+await send(B,'correct',{...response,message:'Nouvelle version de la réponse',request:crypto.randomUUID(),expected:(await get(B,item)).response.at});
+assert.ok(!(await list(A)).notifications.some(n=>n.key===received.key));
+assert.equal((await get(A,item)).response.message,'Nouvelle version de la réponse');
+
 const parallel=await draft(B,'project','Projet soumis par le CA');
 await send(B,'open',{item:parallel,version:1});
 const concurrency=await Promise.allSettled([vote(B,parallel,'for'),close(OUT,parallel)]);
@@ -211,6 +231,7 @@ await assert.rejects(()=>rpc(B,{op:'backup'}),/Accès VSV/);
 await assert.rejects(()=>rpc(B,{op:'summary-backup'}),/Paramètres/);
 const backup=await rpc(ADMIN,{op:'backup'});
 assert.ok(backup.files.some(f=>f.id===file));
+assert.ok(backup.dismissals.some(d=>d.actor===B&&d.event===sharedNotice));
 await assert.rejects(()=>send(B,'archive-backup',{archive:backup}),/Accès VSV/);
 const forged={...backup,terms:[...backup.terms,{member:'assoc-a',role:'board'}]};
 const archiveCount=async()=>Number(await query('select count(*) from public.vsv_association_archives'));
