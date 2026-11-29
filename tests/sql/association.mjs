@@ -293,4 +293,56 @@ assert.equal((await get(ADMIN,late)).inElectorate,false);
 assert.equal((await get(ADMIN,late)).eligibleToVote,false);
 await assert.rejects(()=>vote(ADMIN,late,'for'),/non habilité/);
 await term(OUT,'remove','assoc-tech');
+
+const openPublication=await publication('Publication ouverte avant inscription');
+const expiredPublication=await publication('Publication close avant inscription');
+await expire(expiredPublication);
+const withdrawnPublication=await publication('Publication retirée avant inscription');
+const withdrawnVersion=(await get(A,withdrawnPublication)).version;
+await send(A,'withdraw',{item:withdrawnPublication,version:withdrawnVersion,reason:'Retrait fictif',confirmed:true});
+const before=await get(A,openPublication);
+const expiredResult=(await get(A,expiredPublication)).tally;
+const lateActor=crypto.randomUUID();
+const lateMember='adhesion-pendant-publication';
+const address='inscription-tardive@example.invalid';
+const enrolled=async id=>await query(`select count(*) from public.vsv_association_electors
+  where item=${sqlString(id)} and member=${sqlString(lateMember)}`);
+await query(`insert into auth.users(id,email,email_confirmed_at) values(${sqlString(lateActor)},${sqlString(address)},now());
+  insert into public.vsv_access(user_id,email) values(${sqlString(lateActor)},${sqlString(address)});
+  insert into public.vsv_references(kind,id,payload) values('members',${sqlString(lateMember)},
+    ${json({activity:'active',email:address,category:'Bureau'})});`);
+await assert.rejects(()=>vote(lateActor,openPublication,'for'),/non habilité/);
+assert.equal(await enrolled(openPublication),'0');
+await query(`select public.vsv_link_verified_member(${sqlString(lateActor)})`);
+assert.equal(await enrolled(openPublication),'1');
+assert.equal((await list(lateActor)).board,false);
+assert.equal(await enrolled(late),'0');
+assert.equal(await enrolled(expiredPublication),'0');
+assert.equal(await enrolled(withdrawnPublication),'0');
+assert.deepEqual((await get(A,expiredPublication)).tally,expiredResult);
+await assert.rejects(()=>vote(lateActor,expiredPublication,'for'),/fermé/);
+await assert.rejects(()=>vote(lateActor,withdrawnPublication,'for'),/retirée/);
+
+// Simulate an already-linked member excluded under the opening-only rule.
+const removeLateElector=()=>query(`delete from public.vsv_association_electors
+  where item=${sqlString(openPublication)} and member=${sqlString(lateMember)}`);
+await removeLateElector();
+await Promise.all([list(lateActor),list(lateActor)]);
+assert.equal(await enrolled(openPublication),'1');
+const admitted=await get(lateActor,openPublication);
+assert.equal(admitted.eligibleToVote,true);
+assert.equal(admitted.tally.eligible,before.tally.eligible+1);
+assert.equal(admitted.deadline,before.deadline);
+assert.equal((await actions(lateActor)).filter(a=>a.id===openPublication).length,1);
+// The vote RPC also admits an eligible member who has not refreshed their list.
+await removeLateElector();
+await vote(lateActor,openPublication,'for');
+await vote(lateActor,openPublication,'against');
+const voted=await get(lateActor,openPublication);
+assert.deepEqual([voted.tally.voters,voted.tally.against,voted.myVote.choice],[1,1,'against']);
+assert.equal((await actions(lateActor)).some(a=>a.id===openPublication),false);
+await query(`select public.vsv_set_access(${sqlString(ADMIN)},${sqlString(lateActor)},false)`);
+await assert.rejects(()=>vote(lateActor,openPublication,'for'),/Accès VSV refusé/);
+assert.equal((await get(A,openPublication)).tally.against,1);
+console.log('Admission pendant un scrutin de publication : liaison vérifiée, liste, rappel, bulletin unique, échéance et scrutins clos préservés.');
 console.log('Association PostgreSQL : fonctions, AG, confidentialité, votes, concurrence et notifications vérifiés.');

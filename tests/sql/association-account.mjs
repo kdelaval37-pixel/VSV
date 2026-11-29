@@ -25,7 +25,8 @@ const linked=await list(accounts.unique);
 assert.equal(linked.member,'followup-unique');
 assert.equal(linked.board,false);
 assert.equal(linked.admin,false);
-assert.equal(await query("select count(*) from public.vsv_association_audit where detail->>'method'='verified-email'"),'1');
+assert.equal(await query(`select count(*) from public.vsv_association_audit
+  where actor=${sqlString(accounts.unique)} and detail->>'method'='verified-email'`),'1');
 assert.equal(await query(`select method from public.vsv_association_links where actor=${sqlString(accounts.unique)}`),'verified-email');
 await query(`update auth.users set email='conflict@example.invalid' where id=${sqlString(accounts.unique)};
   update public.vsv_references set payload=jsonb_set(payload,'{email}',to_jsonb('conflict@example.invalid'::text))

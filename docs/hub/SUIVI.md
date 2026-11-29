@@ -12,6 +12,12 @@ Le code de livraison et le code actuellement servi sur TEST divergent. La public
 
 ## Cibles et limites
 
+### Vote de publication après inscription
+
+La migration `202611290002_publication_late_voters.sql` inscrit un adhérent dont le compte actif est lié après l’ouverture à la liste électorale des publications encore ouvertes. Les comptes déjà liés sous l’ancienne règle sont rattrapés à l’ouverture de la liste des votes ou du profil, ainsi qu’au premier vote envoyé. L’échéance d’origine s’applique et le bulletin reste unique par adhérent. Les listes des votes de projet, les résultats des scrutins clos et les retraits sont préservés.
+
+Le test PostgreSQL vérifie la liaison après ouverture, le rappel d’action, la modification du bulletin et le refus après clôture ou suspension. Le parcours compilé connecte un nouvel adhérent fictif après l’ouverture et vérifie son bulletin enregistré dans PostgreSQL local.
+
 ### Documents d’AG en lecture seule pour les adhérents
 
 Les convocations et les PV consultables, avec leurs ordres du jour et leur impression PDF, s’ouvrent en lecture seule pour les adhérents. Le CA et les administrateurs techniques actifs conservent l’édition. Une autorisation explicite est requise dans l’interface et l’API. La migration additive `202611290001_ag_access.sql` renforce le contrôle PostgreSQL sans réécrire les documents, leurs versions ou les règles de visibilité des brouillons.

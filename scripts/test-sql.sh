@@ -44,6 +44,7 @@ for database in postgres vsv_association_recovery; do
  snapshot=$(docker exec "$container" psql -U postgres -d "$database" -tA -v ON_ERROR_STOP=1 -c "
  select jsonb_build_object(
   'items',(select jsonb_agg(i order by id) from public.vsv_association_items i),
+  'electors',(select jsonb_agg(e order by item,member) from public.vsv_association_electors e),
   'votes',(select jsonb_agg(b order by item,member) from public.vsv_association_ballots b),
   'reads',(select jsonb_agg(r order by actor,event) from public.vsv_association_read r),
   'links',(select jsonb_agg(l order by actor) from public.vsv_association_links l),
@@ -53,4 +54,4 @@ for database in postgres vsv_association_recovery; do
   'files',(select jsonb_agg(f order by id) from public.vsv_association_files f));")
  if [[ "$database" == postgres ]]; then original_snapshot="$snapshot"; else [[ "$original_snapshot" == "$snapshot" ]]; fi
 done
-echo "Restauration PostgreSQL isolée : mêmes mandats, dossiers, bulletins, pièces et lectures."
+echo "Restauration PostgreSQL isolée : mêmes mandats, dossiers, listes électorales, bulletins, pièces et lectures."

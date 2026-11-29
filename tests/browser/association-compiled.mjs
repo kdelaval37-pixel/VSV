@@ -33,6 +33,8 @@ await new Promise(done=>server.listen(0,'127.0.0.1',done));
 const base='http://127.0.0.1:'+server.address().port;
 process.env.VSV_TEST_URL=base;
 const autoActor=crypto.randomUUID();
+const lateActor=crypto.randomUUID();
+const lateEmail='invitation-tardive@example.invalid';
 await query(`insert into auth.users(id,email,email_confirmed_at) values('${autoActor}','auto-browser@example.invalid',now());
   insert into public.vsv_access(user_id,email) values('${autoActor}','auto-browser@example.invalid');
   insert into public.vsv_references(kind,id,payload) values('members','auto-browser',
@@ -40,6 +42,7 @@ await query(`insert into auth.users(id,email,email_confirmed_at) values('${autoA
 const service=await serveShared({port:0,configure(fixture,users){
   users.set('dual@example.invalid',OUT);
   users.set('auto-browser@example.invalid',autoActor);
+  users.set(lateEmail,lateActor);
   fixture.users.set(OUT,{user_id:OUT,technical_admin:true,active:true});
   fixture.users.set(autoActor,{user_id:autoActor,technical_admin:false,active:true});
   fixture.db.canEditAg=canEdit;
@@ -391,8 +394,34 @@ try{
   await board.goto(base+'/?partage=1#vie-associative/'+draft.id);
   await board.getByRole('heading',{name:title,exact:true}).waitFor();
   assert.match(new URL(board.url()).hash,/^#propositions\//);
+
+  const lateTitle='Vote ouvert avant l’inscription';
+  await navigate(member,'publications');
+  await member.getByRole('button',{name:'Proposer une publication',exact:true}).click();
+  await member.getByLabel('Titre interne').fill(lateTitle);
+  await member.getByLabel('Texte exact').fill('Vote fictif encore ouvert.');
+  await member.getByRole('button',{name:'Enregistrer le brouillon'}).click();
+  await member.getByRole('button',{name:'Ouvrir le vote',exact:true}).click();
+  await member.getByRole('button',{name:'Ouvrir le vote',exact:true}).waitFor({state:'hidden'});
+  const latePublication=await recorded(A,lateTitle);
+  assert.ok(latePublication.opened_at);
+  await query(`insert into auth.users(id,email,email_confirmed_at) values(${sqlString(lateActor)},${sqlString(lateEmail)},now());
+    insert into public.vsv_access(user_id,email) values(${sqlString(lateActor)},${sqlString(lateEmail)});
+    insert into public.vsv_references(kind,id,payload) values('members','new-voter-browser',
+      jsonb_build_object('activity','active','email',${sqlString(lateEmail)}));`);
+  service.fixture.users.set(lateActor,{user_id:lateActor,active:true,technical_admin:false});
+  const newcomer=await login(lateEmail,390);
+  await navigate(newcomer,'votes');
+  await newcomer.locator('[data-assoc-items]').getByRole('button',{name:lateTitle,exact:true}).click();
+  await newcomer.getByRole('radio',{name:'Pour',exact:true}).check();
+  await newcomer.getByRole('button',{name:'Enregistrer mon vote',exact:true}).click();
+  await newcomer.getByText('Votre vote · Pour',{exact:true}).waitFor();
+  const newcomerVote=await recorded(lateActor,lateTitle);
+  assert.equal(newcomerVote.myVote.choice,'for');
+  assert.equal(newcomerVote.deadline,latePublication.deadline);
+  await newcomer.context().close();
   assert.deepEqual(errors,[]);
-  console.log('Paquet VSV-TEST compilé : quatre profils, pièces et votes écrits dans PostgreSQL local ; captures dans '+captures);
+  console.log('Paquet VSV-TEST compilé : profils, pièces et votes écrits dans PostgreSQL local, dont une inscription après ouverture ; captures dans '+captures);
 }finally{
   await browser.close();
   await service.close();
