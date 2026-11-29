@@ -8,7 +8,8 @@ import {serveShared} from '../helpers/shared-http.js';
 import {A,B,ADMIN,OUT} from '../helpers/shared-fixture.js';
 import {rpc,canEdit,query,sqlString} from '../sql/local-postgres.mjs';
 import {navigate} from './navigation.mjs';
-import {notice} from '../../src/notices-model.js';
+import {agendaItem,notice} from '../../src/notices-model.js';
+import {pv,pvPoint} from '../../src/pv-model.js';
 
 const captures=process.env.VSV_ASSOCIATION_CAPTURES || '/tmp/vsv-association-captures';
 const env={...process.env,VSV_BUILD_TARGET:'test',
@@ -180,18 +181,40 @@ async function checkVoteGeometry(page,theme){
 }
 
 const recorded=async(actor,title)=>(await rpc(actor,{op:'list'})).items.find(i=>i.content.title===title);
+const agDocuments=[
+  ['convocations',{...notice('convocations'),title:'Convocation AG fictive',status:'Envoyé',date:'2027-01-20',actualSendDate:'2027-01-01',agenda:[agendaItem('Ordre du jour fictif publié')]}],
+  ['pvs',{...pv(),title:'PV AG fictif',status:'Finalisé',agenda:[pvPoint('Ordre du jour fictif publié')]}],
+];
+async function checkAgReadOnly(page){
+  for(const [kind,doc] of agDocuments){
+    await navigate(page,kind);
+    assert.equal(await page.locator(kind==='pvs'?'#new-pv':'#notice-new').isVisible(),false);
+    const card=page.locator('article.card').filter({hasText:doc.title});
+    assert.equal(await card.getByRole('button',{name:/Dupliquer|Supprimer/}).count(),0);
+    await card.getByRole('button',{name:'Ouvrir'}).click();
+    await page.getByText(/Lecture seule · /).waitFor();
+    await page.locator('article.document').getByText(/Ordre du jour fictif publié/).first().waitFor();
+    assert.equal(await page.locator('#notice-form,#pv-form,[data-prepare-mail],[data-comments]').count(),0);
+    await page.getByRole('button',{name:'Imprimer / Enregistrer en PDF',exact:true}).waitFor();
+    assert.equal(new URL(page.url()).hash,'#'+kind+'/'+doc.id);
+    await page.reload();
+    await page.getByText(/Lecture seule · /).waitFor();
+    await page.locator('article.document').getByText(/Ordre du jour fictif publié/).first().waitFor();
+  }
+}
 try{
   await mkdir(captures,{recursive:true});
+  const seed=await service.fixture.call(ADMIN,{action:'mutate',id:crypto.randomUUID(),commands:[],changes:
+    agDocuments.map(([kind,doc])=>({table:'vsv_documents',kind,id:doc.id,payload:doc,expected:0,deleted:false})),
+  });
+  assert.equal(seed.status,200);
   const member=await login('a@example.invalid',390);
   const automatic=await login('auto-browser@example.invalid');
   await portal(automatic);
   assert.equal((await rpc(autoActor,{op:'profile'})).member,'auto-browser');
   assert.equal((await rpc(autoActor,{op:'profile'})).board,false);
   await automatic.context().close();
-  await navigate(member,'convocations');
-  assert.equal(await member.locator('#notice-new').isVisible(),false);
-  await navigate(member,'pvs');
-  assert.equal(await member.locator('#new-pv').isVisible(),false);
+  await checkAgReadOnly(member);
   await portal(member);
   assert.equal(await member.locator('[data-nav=fonctions]').isVisible(),false);
   await navigate(member,'commissions');
@@ -223,6 +246,13 @@ try{
   const board=await login('b@example.invalid');
   await navigate(board,'convocations');
   assert.equal(await board.locator('#notice-new').isVisible(),true);
+  await board.locator(`[data-open="${agDocuments[0][1].id}"]`).click();
+  await board.locator('[data-npoint][data-key=title]').fill('Ordre du jour corrigé par le CA');
+  await board.getByText('Enregistré',{exact:true}).waitFor();
+  assert.equal(service.fixture.data.convocations.find(d=>d.id===agDocuments[0][1].id).agenda[0].title,'Ordre du jour corrigé par le CA');
+  await navigate(board,'pvs');
+  await board.locator(`[data-pv-action=open][data-id="${agDocuments[1][1].id}"]`).click();
+  await board.getByRole('button',{name:'Rouvrir pour correction'}).waitFor();
   await portal(board);
   await navigate(board,'suivi-ca');
   await board.getByRole('button',{name:title,exact:true}).click();

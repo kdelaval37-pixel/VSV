@@ -1,5 +1,6 @@
 let current=null;const pending=new Set();
 export const shared=()=>current;
+export const canEditAg=()=>!current||current.access?.canEditAg===true;
 export const installShared=store=>{current=store;};
 export function track(p){if(!p?.then)return p;pending.add(p);p.then(()=>pending.delete(p),()=>pending.delete(p));return p;}
 export async function flushWrites(){while(pending.size)await Promise.allSettled([...pending]);}

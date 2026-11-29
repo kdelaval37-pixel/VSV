@@ -12,6 +12,12 @@ Le code de livraison et le code actuellement servi sur TEST divergent. La public
 
 ## Cibles et limites
 
+### Documents d’AG en lecture seule pour les adhérents
+
+Les convocations et les PV consultables, avec leurs ordres du jour et leur impression PDF, s’ouvrent en lecture seule pour les adhérents. Le CA et les administrateurs techniques actifs conservent l’édition. Une autorisation explicite est requise dans l’interface et l’API. La migration additive `202611290001_ag_access.sql` renforce le contrôle PostgreSQL sans réécrire les documents, leurs versions ou les règles de visibilité des brouillons.
+
+Les tests vérifient le refus de créer, modifier ou supprimer par appel direct, la lecture des documents publiés, la protection des brouillons et la mise à jour par un membre du CA. Les parcours compilés et les tests PostgreSQL utilisent des données fictives. Livraison initiale sur VSV-TEST.
+
 ### Correctifs de Publications, comptes et préférences
 
 Sur la branche `feature/fonctions-associatives-votes`, la migration additive `202611270004_association_account.sql` sépare la couleur de compte de la couleur institutionnelle et ajoute une liaison au premier chargement authentifié. La correspondance se fait sur le courriel confirmé et une seule fiche au statut actif. Les anomalies sont visibles pour l’administration technique. Les changements de courriel et de statut qui influent sur la liaison sont réservés à ce rôle. Les liaisons précédentes sont conservées.

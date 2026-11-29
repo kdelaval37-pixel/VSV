@@ -31,15 +31,36 @@ await term(OUT,'appoint','assoc-a','group',group);
 assert.deepEqual((await rpc(A,{op:'list'})).groups[0].members,['assoc-a','assoc-b']);
 await term(B,'remove','assoc-a','group',group);
 assert.ok((await rpc(B,{op:'list'})).terms.find(t=>t.member==='assoc-a'&&t.ends===today));
-const ag=`insert into public.vsv_documents(kind,id,payload,updated_by) values
-  ('pvs','ag-vote-test','{"status":"Brouillon"}',`;
-await assert.rejects(()=>query(ag+sqlString(A)+')'),/réservée/);
-await query(ag+sqlString(B)+')');
-const ids=async actor=>JSON.parse(await query(`select public.vsv_snapshot(${sqlString(actor)})`)).rows.map(row=>row.id);
-assert.ok(!(await ids(A)).includes('ag-vote-test'));
-assert.ok((await ids(B)).includes('ag-vote-test'));
-await query("update public.vsv_documents set payload='{\"status\":\"Finalisé\"}' where id='ag-vote-test'");
-assert.ok((await ids(A)).includes('ag-vote-test'));
+const snapshot=async actor=>JSON.parse(await query(`select public.vsv_snapshot(${sqlString(actor)})`));
+const docs=[['convocations','Envoyé'],['pvs','Finalisé']];
+const rejected=/Écriture des documents d’AG réservée/;
+for(const [kind,status] of docs){
+  const id='ag-test-'+kind;
+  const draft={status:'Brouillon',agenda:[{title:'Point soumis au CA'}]};
+  const official={...draft,status};
+  const commit=async(actor,payload,expected,deleted=false)=>{
+    const {revision}=await snapshot(actor);
+    return query(`select public.vsv_commit(${sqlString(actor)},${sqlString(crypto.randomUUID())},'ag-test',${revision},
+      ${json([{table:'vsv_documents',kind,id,payload,expected,deleted}])},'null',null)`);
+  };
+  await assert.rejects(()=>commit(A,draft,0),rejected);
+  await commit(B,draft,0);
+  assert.ok(!(await snapshot(A)).rows.some(row=>row.id===id));
+  assert.ok((await snapshot(B)).rows.some(row=>row.id===id));
+  await commit(B,official,1);
+  const current=(await snapshot(A)).rows.find(row=>row.id===id);
+  assert.deepEqual(current.payload,official);
+  await assert.rejects(()=>commit(A,{...official,agenda:[]},2),rejected);
+  await assert.rejects(()=>commit(A,official,2,true),rejected);
+  await assert.rejects(()=>query(`set role authenticated; update public.vsv_documents set deleted=true where id=${sqlString(id)}`),/permission denied/);
+  await assert.rejects(()=>query(`update public.vsv_documents set kind='meetings',updated_by=${sqlString(A)} where id=${sqlString(id)}`),rejected);
+  assert.deepEqual((await snapshot(A)).rows.find(row=>row.id===id),current);
+  await query(`update public.vsv_access set active=false where user_id=${sqlString(B)}`);
+  await assert.rejects(()=>query(`update public.vsv_documents set deleted=true,updated_by=${sqlString(B)} where id=${sqlString(id)}`),rejected);
+  await query(`update public.vsv_access set active=true where user_id=${sqlString(B)}`);
+  await commit(ADMIN,official,2,true);
+  assert.equal((await snapshot(ADMIN)).rows.find(row=>row.id===id).deleted,true);
+}
 await assert.rejects(()=>query("set role authenticated; select * from public.vsv_association_ballots"),/permission denied/);
 await assert.rejects(()=>query(`set role authenticated; select public.vsv_association(${sqlString(B)},'{"op":"list"}')`),/permission denied/);
 
