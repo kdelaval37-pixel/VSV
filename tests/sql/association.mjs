@@ -31,15 +31,36 @@ await term(OUT,'appoint','assoc-a','group',group);
 assert.deepEqual((await rpc(A,{op:'list'})).groups[0].members,['assoc-a','assoc-b']);
 await term(B,'remove','assoc-a','group',group);
 assert.ok((await rpc(B,{op:'list'})).terms.find(t=>t.member==='assoc-a'&&t.ends===today));
-const ag=`insert into public.vsv_documents(kind,id,payload,updated_by) values
-  ('pvs','ag-vote-test','{"status":"Brouillon"}',`;
-await assert.rejects(()=>query(ag+sqlString(A)+')'),/réservée/);
-await query(ag+sqlString(B)+')');
-const ids=async actor=>JSON.parse(await query(`select public.vsv_snapshot(${sqlString(actor)})`)).rows.map(row=>row.id);
-assert.ok(!(await ids(A)).includes('ag-vote-test'));
-assert.ok((await ids(B)).includes('ag-vote-test'));
-await query("update public.vsv_documents set payload='{\"status\":\"Finalisé\"}' where id='ag-vote-test'");
-assert.ok((await ids(A)).includes('ag-vote-test'));
+const snapshot=async actor=>JSON.parse(await query(`select public.vsv_snapshot(${sqlString(actor)})`));
+const docs=[['convocations','Envoyé'],['pvs','Finalisé']];
+const rejected=/Écriture des documents d’AG réservée/;
+for(const [kind,status] of docs){
+  const id='ag-test-'+kind;
+  const draft={status:'Brouillon',agenda:[{title:'Point soumis au CA'}]};
+  const official={...draft,status};
+  const commit=async(actor,payload,expected,deleted=false)=>{
+    const {revision}=await snapshot(actor);
+    return query(`select public.vsv_commit(${sqlString(actor)},${sqlString(crypto.randomUUID())},'ag-test',${revision},
+      ${json([{table:'vsv_documents',kind,id,payload,expected,deleted}])},'null',null)`);
+  };
+  await assert.rejects(()=>commit(A,draft,0),rejected);
+  await commit(B,draft,0);
+  assert.ok(!(await snapshot(A)).rows.some(row=>row.id===id));
+  assert.ok((await snapshot(B)).rows.some(row=>row.id===id));
+  await commit(B,official,1);
+  const current=(await snapshot(A)).rows.find(row=>row.id===id);
+  assert.deepEqual(current.payload,official);
+  await assert.rejects(()=>commit(A,{...official,agenda:[]},2),rejected);
+  await assert.rejects(()=>commit(A,official,2,true),rejected);
+  await assert.rejects(()=>query(`set role authenticated; update public.vsv_documents set deleted=true where id=${sqlString(id)}`),/permission denied/);
+  await assert.rejects(()=>query(`update public.vsv_documents set kind='meetings',updated_by=${sqlString(A)} where id=${sqlString(id)}`),rejected);
+  assert.deepEqual((await snapshot(A)).rows.find(row=>row.id===id),current);
+  await query(`update public.vsv_access set active=false where user_id=${sqlString(B)}`);
+  await assert.rejects(()=>query(`update public.vsv_documents set deleted=true,updated_by=${sqlString(B)} where id=${sqlString(id)}`),rejected);
+  await query(`update public.vsv_access set active=true where user_id=${sqlString(B)}`);
+  await commit(ADMIN,official,2,true);
+  assert.equal((await snapshot(ADMIN)).rows.find(row=>row.id===id).deleted,true);
+}
 await assert.rejects(()=>query("set role authenticated; select * from public.vsv_association_ballots"),/permission denied/);
 await assert.rejects(()=>query(`set role authenticated; select public.vsv_association(${sqlString(B)},'{"op":"list"}')`),/permission denied/);
 
@@ -101,6 +122,26 @@ assert.equal((await list(A)).notifications.find(n=>n.key===received.key).read,tr
 assert.equal((await list(B)).notifications.find(n=>n.key==='closed:'+item).read,false);
 await assert.rejects(()=>send(A,'correct',{...response,request:crypto.randomUUID()}),/réservée/);
 
+const sharedNotice='closed:'+item;
+await assert.rejects(()=>send(A,'dismiss-notification',{event:sharedNotice}),/inaccessible/);
+await assert.rejects(()=>query('set role authenticated; select * from public.vsv_association_dismissals'),/permission denied/);
+const unreadBefore=(await rpc(B,{op:'profile'})).unread;
+await Promise.all([
+  send(B,'dismiss-notification',{event:sharedNotice,actor:OUT}),
+  send(B,'dismiss-notification',{event:sharedNotice}),
+]);
+assert.ok(!(await list(B)).notifications.some(n=>n.key===sharedNotice));
+assert.equal((await rpc(B,{op:'profile'})).unread,unreadBefore-1);
+assert.equal((await list(OUT)).notifications.find(n=>n.key===sharedNotice).read,false);
+assert.equal(await query(`select count(*) from public.vsv_association_dismissals
+  where actor=${sqlString(B)} and event=${sqlString(sharedNotice)}`),'1');
+await send(A,'read',{item,event:received.key,read:false});
+assert.equal((await list(A)).notifications.find(n=>n.key===received.key).read,false);
+await send(A,'dismiss-notification',{event:received.key});
+await send(B,'correct',{...response,message:'Nouvelle version de la réponse',request:crypto.randomUUID(),expected:(await get(B,item)).response.at});
+assert.ok(!(await list(A)).notifications.some(n=>n.key===received.key));
+assert.equal((await get(A,item)).response.message,'Nouvelle version de la réponse');
+
 const parallel=await draft(B,'project','Projet soumis par le CA');
 await send(B,'open',{item:parallel,version:1});
 const concurrency=await Promise.allSettled([vote(B,parallel,'for'),close(OUT,parallel)]);
@@ -130,6 +171,7 @@ assert.equal((await get(B,projectsTie)).operational_project,projectsTie);
 assert.equal((await list(B)).isPresident,true);
 
 await assert.rejects(()=>send(A,'duration',{hours:1}),/réservé/);
+await assert.rejects(()=>send(ADMIN,'duration',{hours:1}),/réservé/);
 async function publication(title){
   const id=await draft(A,'publication',title);
   await send(A,'open',{item:id,version:1});
@@ -189,6 +231,7 @@ await assert.rejects(()=>rpc(B,{op:'backup'}),/Accès VSV/);
 await assert.rejects(()=>rpc(B,{op:'summary-backup'}),/Paramètres/);
 const backup=await rpc(ADMIN,{op:'backup'});
 assert.ok(backup.files.some(f=>f.id===file));
+assert.ok(backup.dismissals.some(d=>d.actor===B&&d.event===sharedNotice));
 await assert.rejects(()=>send(B,'archive-backup',{archive:backup}),/Accès VSV/);
 const forged={...backup,terms:[...backup.terms,{member:'assoc-a',role:'board'}]};
 const archiveCount=async()=>Number(await query('select count(*) from public.vsv_association_archives'));
@@ -204,7 +247,7 @@ assert.ok(sealed>=4);
 assert.equal(await query('select public.vsv_association_seal()'),'0');
 assert.equal((await get(B,p)).tally.tieBreak,'for');
 const durationRace=await Promise.allSettled([send(B,'duration',{hours:40,expectedHours:36}),
-  send(ADMIN,'duration',{hours:42,expectedHours:36})]);
+  send(OUT,'duration',{hours:42,expectedHours:36})]);
 assert.equal(durationRace.filter(x=>x.status==='fulfilled').length,1);
 assert.equal((await get(B,p)).duration_hours,24);
 await send(B,'duration',{hours:36,expectedHours:(await list(B)).hours});
@@ -272,4 +315,56 @@ assert.equal((await get(ADMIN,late)).inElectorate,false);
 assert.equal((await get(ADMIN,late)).eligibleToVote,false);
 await assert.rejects(()=>vote(ADMIN,late,'for'),/non habilité/);
 await term(OUT,'remove','assoc-tech');
+
+const openPublication=await publication('Publication ouverte avant inscription');
+const expiredPublication=await publication('Publication close avant inscription');
+await expire(expiredPublication);
+const withdrawnPublication=await publication('Publication retirée avant inscription');
+const withdrawnVersion=(await get(A,withdrawnPublication)).version;
+await send(A,'withdraw',{item:withdrawnPublication,version:withdrawnVersion,reason:'Retrait fictif',confirmed:true});
+const before=await get(A,openPublication);
+const expiredResult=(await get(A,expiredPublication)).tally;
+const lateActor=crypto.randomUUID();
+const lateMember='adhesion-pendant-publication';
+const address='inscription-tardive@example.invalid';
+const enrolled=async id=>await query(`select count(*) from public.vsv_association_electors
+  where item=${sqlString(id)} and member=${sqlString(lateMember)}`);
+await query(`insert into auth.users(id,email,email_confirmed_at) values(${sqlString(lateActor)},${sqlString(address)},now());
+  insert into public.vsv_access(user_id,email) values(${sqlString(lateActor)},${sqlString(address)});
+  insert into public.vsv_references(kind,id,payload) values('members',${sqlString(lateMember)},
+    ${json({activity:'active',email:address,category:'Bureau'})});`);
+await assert.rejects(()=>vote(lateActor,openPublication,'for'),/non habilité/);
+assert.equal(await enrolled(openPublication),'0');
+await query(`select public.vsv_link_verified_member(${sqlString(lateActor)})`);
+assert.equal(await enrolled(openPublication),'1');
+assert.equal((await list(lateActor)).board,false);
+assert.equal(await enrolled(late),'0');
+assert.equal(await enrolled(expiredPublication),'0');
+assert.equal(await enrolled(withdrawnPublication),'0');
+assert.deepEqual((await get(A,expiredPublication)).tally,expiredResult);
+await assert.rejects(()=>vote(lateActor,expiredPublication,'for'),/fermé/);
+await assert.rejects(()=>vote(lateActor,withdrawnPublication,'for'),/retirée/);
+
+// Simulate an already-linked member excluded under the opening-only rule.
+const removeLateElector=()=>query(`delete from public.vsv_association_electors
+  where item=${sqlString(openPublication)} and member=${sqlString(lateMember)}`);
+await removeLateElector();
+await Promise.all([list(lateActor),list(lateActor)]);
+assert.equal(await enrolled(openPublication),'1');
+const admitted=await get(lateActor,openPublication);
+assert.equal(admitted.eligibleToVote,true);
+assert.equal(admitted.tally.eligible,before.tally.eligible+1);
+assert.equal(admitted.deadline,before.deadline);
+assert.equal((await actions(lateActor)).filter(a=>a.id===openPublication).length,1);
+// The vote RPC also admits an eligible member who has not refreshed their list.
+await removeLateElector();
+await vote(lateActor,openPublication,'for');
+await vote(lateActor,openPublication,'against');
+const voted=await get(lateActor,openPublication);
+assert.deepEqual([voted.tally.voters,voted.tally.against,voted.myVote.choice],[1,1,'against']);
+assert.equal((await actions(lateActor)).some(a=>a.id===openPublication),false);
+await query(`select public.vsv_set_access(${sqlString(ADMIN)},${sqlString(lateActor)},false)`);
+await assert.rejects(()=>vote(lateActor,openPublication,'for'),/Accès VSV refusé/);
+assert.equal((await get(A,openPublication)).tally.against,1);
+console.log('Admission pendant un scrutin de publication : liaison vérifiée, liste, rappel, bulletin unique, échéance et scrutins clos préservés.');
 console.log('Association PostgreSQL : fonctions, AG, confidentialité, votes, concurrence et notifications vérifiés.');

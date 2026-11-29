@@ -14,6 +14,28 @@ Le 27 novembre 2026, le candidat validé a été publié en production depuis `m
 
 ## Cibles et limites
 
+### Suppression personnelle des notifications
+
+Ouvrir une notification d’information la marque comme lue. Les boutons permettent de la marquer comme non lue ou de la supprimer en un clic. La migration `202611290004_notification_dismissal.sql` enregistre la suppression durablement par compte. Le même événement reste visible aux autres destinataires et les rappels d’actions continuent de suivre l’état des votes et des tâches.
+
+### Menu et gestion des membres
+
+Le menu principal place Gestion avant Vie associative. Gestion contient « Fonctions et réglages des membres », avec des boutons pour la nomination, le retrait, l’historique et la liaison compte–adhérent. La liaison et les archives restent accessibles à l’administration technique. Les liens vers Documents et partenaires et Bénévolat et équipes se trouvent dans Paramètres.
+
+Communication est consacrée aux messages. Les réponses déjà enregistrées et les liens d’invitation existants sont conservés. Le réglage de durée se trouve dans Votes. La migration `202611290003_vote_duration_board.sql` réserve sa modification aux membres du CA en exercice. Les échéances enregistrées sont conservées.
+
+### Vote de publication après inscription
+
+La migration `202611290002_publication_late_voters.sql` inscrit un adhérent dont le compte actif est lié après l’ouverture à la liste électorale des publications encore ouvertes. Les comptes déjà liés sous l’ancienne règle sont rattrapés à l’ouverture de la liste des votes ou du profil, ainsi qu’au premier vote envoyé. L’échéance d’origine s’applique et le bulletin reste unique par adhérent. Les listes des votes de projet, les résultats des scrutins clos et les retraits sont préservés.
+
+Le test PostgreSQL vérifie la liaison après ouverture, le rappel d’action, la modification du bulletin et le refus après clôture ou suspension. Le parcours compilé connecte un nouvel adhérent fictif après l’ouverture et vérifie son bulletin enregistré dans PostgreSQL local.
+
+### Documents d’AG en lecture seule pour les adhérents
+
+Les convocations et les PV consultables, avec leurs ordres du jour et leur impression PDF, s’ouvrent en lecture seule pour les adhérents. Le CA et les administrateurs techniques actifs conservent l’édition. Une autorisation explicite est requise dans l’interface et l’API. La migration additive `202611290001_ag_access.sql` renforce le contrôle PostgreSQL sans réécrire les documents, leurs versions ou les règles de visibilité des brouillons.
+
+Les tests vérifient le refus de créer, modifier ou supprimer par appel direct, la lecture des documents publiés, la protection des brouillons et la mise à jour par un membre du CA. Les parcours compilés et les tests PostgreSQL utilisent des données fictives. Livraison initiale sur VSV-TEST.
+
 ### Correctifs de Publications, comptes et préférences
 
 Sur la branche `feature/fonctions-associatives-votes`, la migration additive `202611270004_association_account.sql` sépare la couleur de compte de la couleur institutionnelle et ajoute une liaison au premier chargement authentifié. La correspondance se fait sur le courriel confirmé et une seule fiche au statut actif. Les anomalies sont visibles pour l’administration technique. Les changements de courriel et de statut qui influent sur la liaison sont réservés à ce rôle. Les liaisons précédentes sont conservées.

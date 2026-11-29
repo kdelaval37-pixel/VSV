@@ -68,6 +68,8 @@ export function createReferencesUI({getRepositories,getPreferences,persist,downl
     <section class="panel version-panel"><h2>Version de l’application</h2><p><strong data-release-id>${esc(release.id)}</strong> · ${esc(release.target)}</p>
     <p>Compilation : ${esc(release.builtAt||"code source local")} · Révision : ${esc(release.commit)}</p>
     <p>Une mise à jour ne doit pas effacer vos données ni vos copies de travail.</p></section>
+    <section class="panel"><h2>Documents et équipes</h2>
+    <div class="actions"><a href="#association">Documents et partenaires</a><a href="#teams">Bénévolat et équipes</a></div></section>
     ${store?.access.technical_admin?'<section class="panel"><h2>Connexions et intégrations</h2><p>Google — boîte commune. Les secrets restent dans Supabase.</p><p data-google-state role="status">Vérification de la configuration…</p><button id="settings-google">Configurer / connecter Google</button><p>Consultez les réglages nécessaires et connectez le compte associatif sans envoyer de message.</p></section>':''}
     <p class="reference-status" role="status"></p>
     <section class="panel"><h2>${store?'Personnalisation personnelle':'Apparence'}</h2>

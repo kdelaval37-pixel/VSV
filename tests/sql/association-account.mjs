@@ -25,7 +25,8 @@ const linked=await list(accounts.unique);
 assert.equal(linked.member,'followup-unique');
 assert.equal(linked.board,false);
 assert.equal(linked.admin,false);
-assert.equal(await query("select count(*) from public.vsv_association_audit where detail->>'method'='verified-email'"),'1');
+assert.equal(await query(`select count(*) from public.vsv_association_audit
+  where actor=${sqlString(accounts.unique)} and detail->>'method'='verified-email'`),'1');
 assert.equal(await query(`select method from public.vsv_association_links where actor=${sqlString(accounts.unique)}`),'verified-email');
 await query(`update auth.users set email='conflict@example.invalid' where id=${sqlString(accounts.unique)};
   update public.vsv_references set payload=jsonb_set(payload,'{email}',to_jsonb('conflict@example.invalid'::text))
@@ -56,6 +57,10 @@ const notice=before.find(n=>n.linkIssue==='shared-email');
 await assert.rejects(()=>send(B,'read',{event:notice.key,read:true}),/inaccessible/);
 await send(ADMIN,'read',{event:notice.key,read:true});
 assert.equal((await notifications(ADMIN)).find(n=>n.key===notice.key).read,true);
+const missingNotice=before.find(n=>n.linkIssue==='member-missing');
+await assert.rejects(()=>send(B,'dismiss-notification',{event:missingNotice.key}),/inaccessible/);
+await send(ADMIN,'dismiss-notification',{event:missingNotice.key});
+assert.ok(!(await notifications(ADMIN)).some(n=>n.key===missingNotice.key));
 await send(ADMIN,'link',{account:accounts.shared,member:'followup-shared-a'});
 assert.ok(!(await notifications(ADMIN)).some(n=>n.key===notice.key));
 

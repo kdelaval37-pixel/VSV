@@ -18,7 +18,7 @@ begin
     'public.vsv_rsvp','public.vsv_mail_jobs','public.vsv_connector_tokens',
     'public.vsv_association_links','public.vsv_association_items','public.vsv_association_ballots',
     'public.vsv_association_electors','public.vsv_association_read','public.vsv_association_groups',
-    'public.vsv_association_link_alerts','public.vsv_personal_appearance'
+    'public.vsv_association_link_alerts','public.vsv_personal_appearance','public.vsv_association_dismissals'
   ] loop
     if to_regclass(name) is null then
       if name in ('auth.users','auth.identities','storage.objects','storage.buckets',
